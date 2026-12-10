@@ -54,8 +54,30 @@ export {
 } from './google.js';
 export type { GoogleJwk, GoogleJwks, GoogleIdTokenResult, VerifyGoogleIdTokenOptions } from './google.js';
 
-export { buildSignInEmail, resolveEmailCopy, ttlText, DEFAULT_EMAIL_COPY } from './email.js';
-export type { SignInEmailParams, SignInEmail, EmailCopy } from './email.js';
+export {
+	buildSignInEmail,
+	resolveEmailCopy,
+	ttlText,
+	DEFAULT_EMAIL_COPY,
+	EMAIL_COPY_BY_LOCALE,
+	EMAIL_PALETTES,
+	resolveEmailLocale,
+	resolveEmailTheme,
+	renderDawnEmail,
+	checkDawnEmailStandard,
+	contrastRatio,
+	relativeLuminance,
+	inkOn
+} from './email.js';
+export type {
+	SignInEmailParams,
+	SignInEmail,
+	EmailCopy,
+	EmailLocale,
+	EmailTheme,
+	DawnEmailLayout,
+	RenderedEmail
+} from './email.js';
 
 export { createD1Store, rateLimit } from './store.js';
 export type { AuthStore, MagicTokenRow, SessionInsert, RateRow, D1Like } from './store.js';

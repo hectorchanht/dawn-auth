@@ -154,6 +154,8 @@ export interface RequestMagicLinkInput {
 	origin: string;
 	/** Client IP for the per-IP rate-limit key. */
 	ip: string;
+	/** The user's app language ('en', 'zh-HK', …) — the sign-in email is written in it. */
+	locale?: string;
 }
 
 /**
@@ -212,6 +214,7 @@ export async function requestMagicLink(
 		link,
 		code,
 		toEmail: email,
+		locale: input.locale,
 		copy: cfg.emailCopy,
 		ttlMs: cfg.magicLinkTtlMs,
 		maxAttempts: cfg.maxCodeAttempts

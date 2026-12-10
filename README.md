@@ -134,7 +134,7 @@ await authClient.logout();
 | `config` | `defineAuth()` — validated app config (branding, cookie, schemes, TTLs, rate limits, mailer override) |
 | `core` | pure primitives: token/code minting, SHA-256 helpers, cookie + bearer extraction, deep-link build/parse, `diagLine` (the real error), constant-time compare |
 | `google` | `verifyGoogleIdToken` — RS256 vs Google JWKS (kid-matched), aud/iss/exp/email_verified; never throws |
-| `email` | `buildSignInEmail` — the house design: teal CTA button, big copyable code box (Gmail "Copy code" mirror), formal footer |
+| `email` | the **Dawn Email Standard**: `renderDawnEmail` (generic header/content/footer layout, bulletproof CTA, copyable code card, schema.org JSON-LD, light + dark, preheader), `buildSignInEmail` on top of it (en + zh-Hant), and `checkDawnEmailStandard` — the render gate |
 | `store` | `AuthStore` interface + `createD1Store()` (the house backend); `rateLimit` fixed-window helper |
 | `service` | the three flows + `getSessionUser` / `destroySession` — never-throw, typed results |
 | `client` | `DawnAuthClient` — browser session client, web + native bearer seam |
@@ -195,6 +195,33 @@ Client knobs (`new DawnAuthClient({...})`):
 | `probeTimeoutMs` | `8000` | timeout for the post-failure differential probe |
 
 New exports: `codeRe`, `SessionCookieAttrs` / `ResolvedSessionCookieAttrs`, `EmailCopy`, `DEFAULT_EMAIL_COPY`, `resolveEmailCopy`, `ttlText`, `AuthEvent`.
+
+## Dawn Email Standard (0.3.0)
+
+Every customer-facing Dawn email (Hector, 2026-11-18) is a themed template, never a raw link:
+header / content / footer; one big table **CTA button** as the primary 1-click path (no
+naked token URL in the HTML); the code in a **copyable card** for cross-device use;
+**schema.org** `EmailMessage` + `ViewAction` JSON-LD; **light and dark** (light inline,
+dark via `prefers-color-scheme` + Outlook.com `[data-ogsc]`, `color-scheme` meta); a
+hidden **preheader**; a **plain-text** part; copy in the user's **app language**.
+
+```ts
+import { buildSignInEmail, renderDawnEmail, checkDawnEmailStandard } from '@dawn-studio/auth';
+
+// sign-in mail — the button ink is picked for WCAG contrast against brandColor
+const mail = buildSignInEmail({ appName, domain, brandColor, link, code, toEmail, locale: 'zh-HK' });
+
+// any other email (receipt, gift, alert) — same shell
+const html = renderDawnEmail({ appName, domain, theme: { brandColor }, locale: 'en',
+  preheader, description, intro: ['Hi there,', '…'], action: { label: 'Open receipt', url }, footer: ['…'] });
+
+// THE GATE — put this in every repo's tests, one line per email the repo sends:
+expect(checkDawnEmailStandard(mail)).toEqual([]);
+```
+
+`requestMagicLink(store, auth, { email, origin, ip, locale })` passes `locale` through.
+Built-in copy: `en`, `zh-Hant` (every `zh*` tag); others fall back to `en`; `emailCopy`
+overrides still win.
 
 ## Security notes
 
