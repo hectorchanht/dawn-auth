@@ -196,7 +196,7 @@ Client knobs (`new DawnAuthClient({...})`):
 
 New exports: `codeRe`, `SessionCookieAttrs` / `ResolvedSessionCookieAttrs`, `EmailCopy`, `DEFAULT_EMAIL_COPY`, `resolveEmailCopy`, `ttlText`, `AuthEvent`.
 
-## Dawn Email Standard (0.3.0)
+## Dawn Email Standard (0.2.2)
 
 Every customer-facing Dawn email (Hector, 2026-11-18) is a themed template, never a raw link:
 header / content / footer; one big table **CTA button** as the primary 1-click path (no
