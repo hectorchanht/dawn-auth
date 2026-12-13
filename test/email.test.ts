@@ -171,3 +171,57 @@ describe('Dawn Email Standard', () => {
 		expect(m.html).toContain('立即登入');
 	});
 });
+
+// ---------------------------------------------------------------------------------------
+// Magic sign-in pair (conv-467, Dawn-App-Playbook §E): an email that sends a magic link
+// carries the 6-digit code in the same email, and vice versa — in HTML AND plain text.
+import { checkSignInPair } from '../src/index.js';
+
+describe('Magic sign-in pair (link + code in the same email)', () => {
+	const pair = { link: HS.link, code: HS.code };
+
+	it('the shared sign-in email carries both, in HTML and plain text (en and zh-Hant)', () => {
+		expect(checkSignInPair(buildSignInEmail(HS), pair)).toEqual([]);
+		expect(checkSignInPair(buildSignInEmail({ ...HS, locale: 'zh-HK' }), pair)).toEqual([]);
+	});
+
+	it('FAILS a link-only email (no code anywhere)', () => {
+		const html = renderDawnEmail({
+			appName: 'X', domain: 'x.app', theme: { brandColor: '#123456' }, preheader: 'p', description: 'd',
+			intro: ['Hi'], action: { label: 'Sign in', url: HS.link }, footer: ['X']
+		});
+		const v = checkSignInPair({ subject: 'Sign in', html, text: `Sign in: ${HS.link}` }, pair);
+		expect(v).toContain('pair: HTML lacks the sign-in code');
+		expect(v).toContain('pair: plain text lacks the sign-in code');
+		expect(v).not.toContain('pair: HTML lacks the magic link');
+	});
+
+	it('FAILS a code-only email (no magic link anywhere)', () => {
+		const html = renderDawnEmail({
+			appName: 'X', domain: 'x.app', theme: { brandColor: '#123456' }, preheader: 'p', description: 'd',
+			intro: ['Hi'], code: { label: 'Code', value: HS.code }, action: { label: 'Open X', url: 'https://x.app/' }, footer: ['X']
+		});
+		const v = checkSignInPair({ subject: `Code ${HS.code}`, html, text: `Code: ${HS.code}\nhttps://x.app/` }, pair);
+		expect(v).toContain('pair: HTML lacks the magic link');
+		expect(v).toContain('pair: plain text lacks the magic link');
+		expect(v).not.toContain('pair: HTML lacks the sign-in code');
+	});
+
+	it('the code must be visible text, not hidden inside the link or an attribute', () => {
+		const link = `https://x.app/verify?code=${HS.code}`;
+		const html = `<p><a href="${link}">Sign in</a></p>`;
+		const v = checkSignInPair({ subject: 's', html, text: `Code: ${HS.code}\n${link}` }, { link, code: HS.code });
+		expect(v).toContain('pair: HTML lacks the sign-in code');
+	});
+
+	it('a link whose & is HTML-escaped still counts as present', () => {
+		const html = `<p>${HS.code}</p><a href="${HS.link.replace(/&/g, '&amp;')}">Go</a>`;
+		expect(checkSignInPair({ subject: 's', html, text: `${HS.code} ${HS.link}` }, pair)).toEqual([]);
+	});
+
+	it('rejects a code of the wrong shape (default 6 digits; codeLength overrides)', () => {
+		const m = buildSignInEmail({ ...HS, code: '1234' });
+		expect(checkSignInPair(m, { link: HS.link, code: '1234' })).toContain('pair: code is not 6 digits');
+		expect(checkSignInPair(m, { link: HS.link, code: '1234' }, { codeLength: 4 })).toEqual([]);
+	});
+});

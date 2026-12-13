@@ -134,7 +134,7 @@ await authClient.logout();
 | `config` | `defineAuth()` — validated app config (branding, cookie, schemes, TTLs, rate limits, mailer override) |
 | `core` | pure primitives: token/code minting, SHA-256 helpers, cookie + bearer extraction, deep-link build/parse, `diagLine` (the real error), constant-time compare |
 | `google` | `verifyGoogleIdToken` — RS256 vs Google JWKS (kid-matched), aud/iss/exp/email_verified; never throws |
-| `email` | the **Dawn Email Standard**: `renderDawnEmail` (generic header/content/footer layout, bulletproof CTA, copyable code card, schema.org JSON-LD, light + dark, preheader), `buildSignInEmail` on top of it (en + zh-Hant), and `checkDawnEmailStandard` — the render gate |
+| `email` | the **Dawn Email Standard**: `renderDawnEmail` (generic header/content/footer layout, bulletproof CTA, copyable code card, schema.org JSON-LD, light + dark, preheader), `buildSignInEmail` on top of it (en + zh-Hant), `checkDawnEmailStandard` — the render gate, and `checkSignInPair` — magic link + code in the same email |
 | `store` | `AuthStore` interface + `createD1Store()` (the house backend); `rateLimit` fixed-window helper |
 | `service` | the three flows + `getSessionUser` / `destroySession` — never-throw, typed results |
 | `client` | `DawnAuthClient` — browser session client, web + native bearer seam |
@@ -206,7 +206,7 @@ dark via `prefers-color-scheme` + Outlook.com `[data-ogsc]`, `color-scheme` meta
 hidden **preheader**; a **plain-text** part; copy in the user's **app language**.
 
 ```ts
-import { buildSignInEmail, renderDawnEmail, checkDawnEmailStandard } from '@dawn-studio/auth';
+import { buildSignInEmail, renderDawnEmail, checkDawnEmailStandard, checkSignInPair } from '@dawn-studio/auth';
 
 // sign-in mail — the button ink is picked for WCAG contrast against brandColor
 const mail = buildSignInEmail({ appName, domain, brandColor, link, code, toEmail, locale: 'zh-HK' });
@@ -217,6 +217,10 @@ const html = renderDawnEmail({ appName, domain, theme: { brandColor }, locale: '
 
 // THE GATE — put this in every repo's tests, one line per email the repo sends:
 expect(checkDawnEmailStandard(mail)).toEqual([]);
+
+// SIGN-IN PAIR — any email that sends a magic link also carries the 6-digit code, and
+// vice versa, in HTML (code as visible text, link as an href) AND plain text:
+expect(checkSignInPair(mail, { link, code })).toEqual([]);
 ```
 
 `requestMagicLink(store, auth, { email, origin, ip, locale })` passes `locale` through.

@@ -336,6 +336,41 @@ export function checkDawnEmailStandard(mail: RenderedEmail): string[] {
 	return v;
 }
 
+/**
+ * Magic sign-in pair (conv-467, Dawn-App-Playbook §E): an email that sends a magic link
+ * must carry the sign-in code in the same email, and an email that sends a code must carry
+ * the magic link — so the reader can tap on this device or type the code on another.
+ * Both must appear in the HTML (code as visible text, link as an href) AND in the plain
+ * text. Returns the violations; empty means the pair is complete. Every repo that sends a
+ * sign-in email calls it in a test on the rendered mail:
+ * `expect(checkSignInPair(mail, { link, code })).toEqual([])`.
+ */
+export function checkSignInPair(
+	mail: RenderedEmail,
+	pair: { link: string; code: string },
+	opts: { codeLength?: number } = {}
+): string[] {
+	const v: string[] = [];
+	const n = opts.codeLength ?? 6;
+	const { link, code } = pair;
+	if (!new RegExp(`^\\d{${n}}$`).test(code ?? '')) v.push(`pair: code is not ${n} digits`);
+	if (!/^https:\/\//.test(link ?? '')) v.push('pair: magic link is not https');
+	const html = mail.html ?? '';
+	const text = mail.text ?? '';
+	const visible = html
+		.replace(/<head>[\s\S]*?<\/head>/i, '')
+		.replace(/<script[\s\S]*?<\/script>/gi, '')
+		.replace(/<[^>]+>/g, ' ');
+	const hrefs = [...html.matchAll(/href="([^"]*)"/gi)].map((m) => m[1]!.replace(/&amp;/g, '&'));
+	const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	const has = (hay: string, needle: string) => !!needle && new RegExp(`(^|\\D)${esc(needle)}(\\D|$)`).test(hay);
+	if (!code || !has(visible, code)) v.push('pair: HTML lacks the sign-in code');
+	if (!link || !hrefs.includes(link)) v.push('pair: HTML lacks the magic link');
+	if (!code || !has(text, code)) v.push('pair: plain text lacks the sign-in code');
+	if (!link || !text.includes(link)) v.push('pair: plain text lacks the magic link');
+	return v;
+}
+
 // ---------------------------------------------------------------------------------------
 // The sign-in email
 

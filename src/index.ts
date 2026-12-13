@@ -65,6 +65,7 @@ export {
 	resolveEmailTheme,
 	renderDawnEmail,
 	checkDawnEmailStandard,
+	checkSignInPair,
 	contrastRatio,
 	relativeLuminance,
 	inkOn
