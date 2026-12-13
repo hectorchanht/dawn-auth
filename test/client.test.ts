@@ -1,7 +1,7 @@
 // DawnAuthClient over a fake fetch: boot probe, requestLink (ok + retry + diag),
 // verify / verifyCode / Google, the native bearer seam, and logout.
 import { describe, expect, it, vi } from 'vitest';
-import { DawnAuthClient } from '../src/index.js';
+import { DawnAuthClient, DEFAULT_CLIENT_OPTIONS } from '../src/index.js';
 
 type Handler = (path: string, init: RequestInit) => Response | Promise<Response>;
 
@@ -190,5 +190,75 @@ describe('DawnAuthClient', () => {
 		});
 		await client.logout();
 		expect(hook).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe('DawnAuthClient routes + DEFAULT_CLIENT_OPTIONS (0.3.0)', () => {
+	it('DEFAULT_CLIENT_OPTIONS is frozen and keeps the pre-0.3.0 defaults', () => {
+		expect(Object.isFrozen(DEFAULT_CLIENT_OPTIONS)).toBe(true);
+		expect(Object.isFrozen(DEFAULT_CLIENT_OPTIONS.routes)).toBe(true);
+		expect(DEFAULT_CLIENT_OPTIONS).toEqual({
+			baseUrl: '',
+			isNative: false,
+			tokenStorageKey: 'dawn:auth-token:v1',
+			codeLength: 6,
+			requestTimeoutMs: 15000,
+			probeTimeoutMs: 8000,
+			routes: {
+				session: '/api/auth/session',
+				magicLink: '/api/auth/magic-link',
+				verify: '/api/auth/verify',
+				verifyCode: '/api/auth/verify-code',
+				google: '/api/auth/google',
+				logout: '/api/auth/logout'
+			}
+		});
+	});
+
+	it('every call goes to its configured route, prefixed by baseUrl', async () => {
+		const seen: string[] = [];
+		const client = new DawnAuthClient({
+			baseUrl: 'https://api.test',
+			routes: {
+				session: '/v2/me',
+				magicLink: '/v2/link',
+				verify: '/v2/redeem',
+				verifyCode: '/v2/code',
+				google: '/v2/google',
+				logout: '/v2/out'
+			},
+			fetchImpl: (async (url: string) => {
+				seen.push(String(url));
+				return json({ user: USER, token: null });
+			}) as typeof fetch
+		});
+		await client.load();
+		await client.requestLink('a@b.co');
+		await client.verify('t');
+		await client.verifyCode('a@b.co', '123456');
+		await client.signInWithGoogle('id');
+		await client.logout();
+		expect(seen).toEqual([
+			'https://api.test/v2/me',
+			'https://api.test/v2/link',
+			'https://api.test/v2/redeem',
+			'https://api.test/v2/code',
+			'https://api.test/v2/google',
+			'https://api.test/v2/out'
+		]);
+	});
+
+	it('a partial routes override keeps every other default (undefined never blanks one)', async () => {
+		const seen: string[] = [];
+		const client = new DawnAuthClient({
+			routes: { session: '/auth/me', logout: undefined },
+			fetchImpl: fakeFetch((p) => {
+				seen.push(p);
+				return json({ user: null });
+			})
+		});
+		await client.load();
+		await client.logout();
+		expect(seen).toEqual(['/auth/me', DEFAULT_CLIENT_OPTIONS.routes.logout]);
 	});
 });

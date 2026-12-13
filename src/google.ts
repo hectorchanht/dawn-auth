@@ -10,10 +10,11 @@
 // Ported from OpenMusic's src/lib/auth/auth-core.ts (quick-261020-google); the client
 // ID is now a parameter instead of a hardcoded constant.
 
+import { DEFAULT_AUTH_CONFIG } from './config.js';
 import { isValidEmail } from './core.js';
 
 /** Google's JWKS endpoint for ID-token verification. */
-export const GOOGLE_CERTS_URL = 'https://www.googleapis.com/oauth2/v3/certs';
+export const GOOGLE_CERTS_URL: string = DEFAULT_AUTH_CONFIG.googleCertsUrl;
 
 /** The only two issuers Google ever puts on an ID token. */
 export const GOOGLE_ALLOWED_ISSUERS = ['accounts.google.com', 'https://accounts.google.com'];
@@ -21,8 +22,6 @@ export const GOOGLE_ALLOWED_ISSUERS = ['accounts.google.com', 'https://accounts.
 /** A Google ID token is only ever RS256. Anything else is junk, never a credential. */
 const GOOGLE_ID_TOKEN_ALG = 'RS256';
 
-/** How long fetched Google certs are trusted (module scope; the edge isolate reuses it). */
-const GOOGLE_CERTS_TTL_MS = 60 * 60 * 1000;
 
 export interface GoogleJwk extends JsonWebKey {
 	kid?: string;
@@ -32,7 +31,7 @@ export interface GoogleJwks {
 	keys: GoogleJwk[];
 }
 
-let cachedCerts: { keys: GoogleJwk[]; fetchedAt: number } | null = null;
+let cachedCerts: { keys: GoogleJwk[]; fetchedAt: number; url: string } | null = null;
 
 /** TEST-ONLY: drop the cached Google certs so tests control the JWKS deterministically. */
 export function __resetGoogleCerts(): void {
@@ -48,14 +47,14 @@ function base64UrlDecode(s: string): Uint8Array<ArrayBuffer> {
 	return out;
 }
 
-async function getGoogleCerts(fetchImpl: typeof fetch, ttlMs: number): Promise<GoogleJwk[]> {
+async function getGoogleCerts(fetchImpl: typeof fetch, ttlMs: number, url: string): Promise<GoogleJwk[]> {
 	const now = Date.now();
-	if (cachedCerts && now - cachedCerts.fetchedAt < ttlMs) return cachedCerts.keys;
-	const res = await fetchImpl(GOOGLE_CERTS_URL);
+	if (cachedCerts && cachedCerts.url === url && now - cachedCerts.fetchedAt < ttlMs) return cachedCerts.keys;
+	const res = await fetchImpl(url);
 	if (!res.ok) throw new Error(`certs fetch failed: ${res.status}`);
 	const jwks = (await res.json()) as GoogleJwks;
 	if (!jwks || !Array.isArray(jwks.keys)) throw new Error('certs malformed');
-	cachedCerts = { keys: jwks.keys, fetchedAt: now };
+	cachedCerts = { keys: jwks.keys, fetchedAt: now, url };
 	return jwks.keys;
 }
 
@@ -71,6 +70,8 @@ export interface VerifyGoogleIdTokenOptions {
 	now?: number;
 	/** How long fetched certs are trusted. Default 1 hour. */
 	certsTtlMs?: number;
+	/** JWKS endpoint. Default GOOGLE_CERTS_URL (Google's v3 certs). */
+	certsUrl?: string;
 }
 
 /**
@@ -109,7 +110,11 @@ export async function verifyGoogleIdToken(
 	try {
 		keys = opts?.fetchCerts
 			? (await opts.fetchCerts()).keys
-			: await getGoogleCerts(fetch, opts?.certsTtlMs ?? GOOGLE_CERTS_TTL_MS);
+			: await getGoogleCerts(
+					fetch,
+					opts?.certsTtlMs ?? DEFAULT_AUTH_CONFIG.googleCertsTtlMs,
+					opts?.certsUrl ?? DEFAULT_AUTH_CONFIG.googleCertsUrl
+				);
 	} catch {
 		return { ok: false, reason: 'certs-unavailable' };
 	}

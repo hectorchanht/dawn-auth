@@ -10,7 +10,7 @@
 //   const store = createD1Store(env.ACCOUNTS_DB);
 //   const result = await requestMagicLink(store, auth, { email, origin, ip });
 
-export { defineAuth } from './config.js';
+export { defineAuth, DEFAULT_AUTH_CONFIG } from './config.js';
 export type {
 	AuthConfig,
 	ResolvedAuthConfig,
@@ -108,11 +108,12 @@ export type {
 	GoogleSignInInput
 } from './service.js';
 
-export { DawnAuthClient } from './client.js';
+export { DawnAuthClient, DEFAULT_CLIENT_OPTIONS } from './client.js';
 export type {
 	VerifyResult,
 	AuthSnapshot,
 	DawnAuthClientOptions,
+	DawnAuthRoutes,
 	ClientRequestLinkResult,
 	ClientVerifyCodeResult
 } from './client.js';

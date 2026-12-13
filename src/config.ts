@@ -7,7 +7,7 @@ import type { AuthEvent } from './service.js';
 
 /** Rate-limit knobs for one guarded operation. */
 export interface RateLimitConfig {
-	/** Max hits per key per window (default per operation — see DEFAULTS below). */
+	/** Max hits per key per window (default per operation — see DEFAULT_AUTH_CONFIG). */
 	max: number;
 	/** Window length in ms (default 10 min). */
 	windowMs: number;
@@ -117,9 +117,72 @@ export interface AuthConfig {
 		html: string;
 		text: string;
 	}) => Promise<boolean>;
+	/** Resend send endpoint the default mailer POSTs to. Default 'https://api.resend.com/emails'. */
+	resendUrl?: string;
+	/**
+	 * User-Agent the default mailer sends. Default: a desktop Chrome UA — load-bearing,
+	 * Resend's Cloudflare front door answers bare default UAs with 403 / error 1010.
+	 */
+	mailerUserAgent?: string;
+	/**
+	 * Longest Google ID token signInWithGoogle will even parse (chars). Default 8192;
+	 * anything longer is refused as 'invalid-token' before any crypto runs.
+	 */
+	googleMaxTokenLength?: number;
+	/** JWKS endpoint for Google ID-token verification. Default Google's v3 certs URL. */
+	googleCertsUrl?: string;
 }
 
 const TEN_MIN = 10 * 60 * 1000;
+
+const deepFreeze = <T>(o: T): T => {
+	for (const v of Object.values(o as object)) if (v && typeof v === 'object') deepFreeze(v);
+	return Object.freeze(o);
+};
+
+/**
+ * Every default `defineAuth()` fills in — the ONE copy of these literals (frozen;
+ * read or spread it, never re-declare the numbers). `cookieName` defaults to
+ * '<slug>_session' (derived from appName, so it is not listed here). The hash
+ * namespaces ('magic:' / 'code:' / 'session:') are deliberately NOT options:
+ * they are security-critical and fixed.
+ */
+export const DEFAULT_AUTH_CONFIG = deepFreeze({
+	cookie: { sameSite: 'Lax' as 'Lax' | 'Strict' | 'None', secure: true, path: '/', httpOnly: true },
+	nativeSchemes: [] as string[],
+	magicPagePath: '/auth/magic',
+	/** Dawn teal. */
+	brandColor: '#00c2b8',
+	/** 15 min — matches the email copy's {ttl}. */
+	magicLinkTtlMs: 15 * 60 * 1000,
+	/** 30 days. */
+	sessionTtlMs: 30 * 24 * 3600 * 1000,
+	codeLength: 6,
+	maxCodeAttempts: 5,
+	/** 1 hour. */
+	googleCertsTtlMs: 60 * 60 * 1000,
+	magicLinkLimits: {
+		perEmail: { max: 3, windowMs: TEN_MIN },
+		perIp: { max: 10, windowMs: TEN_MIN }
+	},
+	verifyCodeLimits: {
+		perEmail: { max: 10, windowMs: TEN_MIN },
+		perIp: { max: 50, windowMs: TEN_MIN }
+	},
+	googleLimits: {
+		perIp: { max: 10, windowMs: TEN_MIN },
+		perEmail: { max: 10, windowMs: TEN_MIN }
+	},
+	resendUrl: 'https://api.resend.com/emails',
+	mailerUserAgent:
+		'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+	googleMaxTokenLength: 8192,
+	googleCertsUrl: 'https://www.googleapis.com/oauth2/v3/certs'
+});
+
+/** A fresh, mutable copy of a frozen rate-limit default. */
+const limits = <T extends Record<string, RateLimitConfig>>(d: T): T =>
+	Object.fromEntries(Object.entries(d).map(([k, v]) => [k, { ...v }])) as T;
 
 /** Resolved config — every field concrete. `defineAuth()` returns this. */
 export interface ResolvedAuthConfig {
@@ -145,6 +208,10 @@ export interface ResolvedAuthConfig {
 	verifyCodeLimits: VerifyCodeRateLimits;
 	googleLimits: GoogleRateLimits;
 	mailer?: AuthConfig['mailer'];
+	resendUrl: string;
+	mailerUserAgent: string;
+	googleMaxTokenLength: number;
+	googleCertsUrl: string;
 }
 
 /**
@@ -158,22 +225,28 @@ export function defineAuth(cfg: AuthConfig): ResolvedAuthConfig {
 		);
 	}
 	const slug = cfg.appName.toLowerCase().replace(/[^a-z0-9]+/g, '');
-	const codeLength = cfg.codeLength ?? 6;
+	const codeLength = cfg.codeLength ?? DEFAULT_AUTH_CONFIG.codeLength;
 	if (!Number.isInteger(codeLength) || codeLength < 4 || codeLength > 9) {
 		throw new Error(
 			`[@dawn-studio/auth] config.codeLength must be an integer 4–9 (got ${cfg.codeLength})`
 		);
 	}
-	const maxCodeAttempts = cfg.maxCodeAttempts ?? 5;
+	const maxCodeAttempts = cfg.maxCodeAttempts ?? DEFAULT_AUTH_CONFIG.maxCodeAttempts;
 	if (!Number.isInteger(maxCodeAttempts) || maxCodeAttempts < 1) {
 		throw new Error(
 			`[@dawn-studio/auth] config.maxCodeAttempts must be an integer >= 1 (got ${cfg.maxCodeAttempts})`
 		);
 	}
-	const sameSite = cfg.cookie?.sameSite ?? 'Lax';
+	const sameSite = cfg.cookie?.sameSite ?? DEFAULT_AUTH_CONFIG.cookie.sameSite;
 	if (sameSite !== 'Lax' && sameSite !== 'Strict' && sameSite !== 'None') {
 		throw new Error(
 			`[@dawn-studio/auth] config.cookie.sameSite must be 'Lax' | 'Strict' | 'None' (got ${sameSite})`
+		);
+	}
+	const googleMaxTokenLength = cfg.googleMaxTokenLength ?? DEFAULT_AUTH_CONFIG.googleMaxTokenLength;
+	if (!Number.isInteger(googleMaxTokenLength) || googleMaxTokenLength < 1) {
+		throw new Error(
+			`[@dawn-studio/auth] config.googleMaxTokenLength must be an integer >= 1 (got ${cfg.googleMaxTokenLength})`
 		);
 	}
 	return {
@@ -185,34 +258,29 @@ export function defineAuth(cfg: AuthConfig): ResolvedAuthConfig {
 		cookieName: cfg.cookieName ?? `${slug}_session`,
 		cookie: {
 			sameSite,
-			secure: cfg.cookie?.secure ?? true,
-			path: cfg.cookie?.path ?? '/',
+			secure: cfg.cookie?.secure ?? DEFAULT_AUTH_CONFIG.cookie.secure,
+			path: cfg.cookie?.path ?? DEFAULT_AUTH_CONFIG.cookie.path,
 			domain: cfg.cookie?.domain,
-			httpOnly: cfg.cookie?.httpOnly ?? true
+			httpOnly: cfg.cookie?.httpOnly ?? DEFAULT_AUTH_CONFIG.cookie.httpOnly
 		},
 		codeLength,
 		maxCodeAttempts,
 		emailCopy: cfg.emailCopy,
 		buildEmail: cfg.buildEmail,
 		onEvent: cfg.onEvent,
-		googleCertsTtlMs: cfg.googleCertsTtlMs ?? 60 * 60 * 1000,
-		nativeSchemes: cfg.nativeSchemes ?? [],
-		magicPagePath: cfg.magicPagePath ?? '/auth/magic',
-		brandColor: cfg.brandColor ?? '#00c2b8',
-		magicLinkTtlMs: cfg.magicLinkTtlMs ?? 15 * 60 * 1000,
-		sessionTtlMs: cfg.sessionTtlMs ?? 30 * 24 * 3600 * 1000,
-		magicLinkLimits: cfg.magicLinkLimits ?? {
-			perEmail: { max: 3, windowMs: TEN_MIN },
-			perIp: { max: 10, windowMs: TEN_MIN }
-		},
-		verifyCodeLimits: cfg.verifyCodeLimits ?? {
-			perEmail: { max: 10, windowMs: TEN_MIN },
-			perIp: { max: 50, windowMs: TEN_MIN }
-		},
-		googleLimits: cfg.googleLimits ?? {
-			perIp: { max: 10, windowMs: TEN_MIN },
-			perEmail: { max: 10, windowMs: TEN_MIN }
-		},
-		mailer: cfg.mailer
+		googleCertsTtlMs: cfg.googleCertsTtlMs ?? DEFAULT_AUTH_CONFIG.googleCertsTtlMs,
+		nativeSchemes: cfg.nativeSchemes ?? [...DEFAULT_AUTH_CONFIG.nativeSchemes],
+		magicPagePath: cfg.magicPagePath ?? DEFAULT_AUTH_CONFIG.magicPagePath,
+		brandColor: cfg.brandColor ?? DEFAULT_AUTH_CONFIG.brandColor,
+		magicLinkTtlMs: cfg.magicLinkTtlMs ?? DEFAULT_AUTH_CONFIG.magicLinkTtlMs,
+		sessionTtlMs: cfg.sessionTtlMs ?? DEFAULT_AUTH_CONFIG.sessionTtlMs,
+		magicLinkLimits: cfg.magicLinkLimits ?? limits(DEFAULT_AUTH_CONFIG.magicLinkLimits),
+		verifyCodeLimits: cfg.verifyCodeLimits ?? limits(DEFAULT_AUTH_CONFIG.verifyCodeLimits),
+		googleLimits: cfg.googleLimits ?? limits(DEFAULT_AUTH_CONFIG.googleLimits),
+		mailer: cfg.mailer,
+		resendUrl: cfg.resendUrl ?? DEFAULT_AUTH_CONFIG.resendUrl,
+		mailerUserAgent: cfg.mailerUserAgent ?? DEFAULT_AUTH_CONFIG.mailerUserAgent,
+		googleMaxTokenLength,
+		googleCertsUrl: cfg.googleCertsUrl ?? DEFAULT_AUTH_CONFIG.googleCertsUrl
 	};
 }

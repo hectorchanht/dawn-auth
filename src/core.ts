@@ -4,6 +4,8 @@
 // Ported from OpenMusic's src/lib/auth/auth-core.ts (quick-261020-acct), generalized:
 // every OpenMusic-specific constant (cookie name, deep-link scheme) is now a parameter.
 
+import { DEFAULT_AUTH_CONFIG } from './config.js';
+
 /** The account row every auth route works with. Never carries a token or a hash. */
 export interface AccountUser {
 	id: string;
@@ -11,7 +13,7 @@ export interface AccountUser {
 }
 
 /** 30 days, in seconds — the default session cookie Max-Age. */
-export const SESSION_MAX_AGE_SECONDS = 30 * 24 * 3600;
+export const SESSION_MAX_AGE_SECONDS: number = DEFAULT_AUTH_CONFIG.sessionTtlMs / 1000;
 
 /** The one shape every token (magic + session) must have before it is hashed or looked up. */
 export const TOKEN_RE = /^[0-9a-f]{64}$/;
@@ -28,7 +30,7 @@ export function codeRe(length: number): RegExp {
 }
 
 /** A code dies after this many wrong guesses (per code_hash row, in the store). */
-export const MAX_CODE_ATTEMPTS = 5;
+export const MAX_CODE_ATTEMPTS: number = DEFAULT_AUTH_CONFIG.maxCodeAttempts;
 
 /**
  * Exact-match allowlist check for the magic-link `scheme` field: the scheme must be

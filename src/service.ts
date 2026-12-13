@@ -13,7 +13,7 @@
 // magic-link + code for one address are ONE user, and the success contract is
 // byte-identical: { user, sessionToken, scheme }.
 
-import type { ResolvedAuthConfig } from './config.js';
+import { DEFAULT_AUTH_CONFIG, type ResolvedAuthConfig } from './config.js';
 import {
 	TOKEN_RE,
 	buildSessionCookie,
@@ -121,16 +121,16 @@ export async function issueSessionForEmail(
  */
 export async function sendViaResend(
 	apiKey: string,
-	msg: { from: string; to: string; subject: string; html: string; text: string }
+	msg: { from: string; to: string; subject: string; html: string; text: string },
+	opts: { url?: string; userAgent?: string } = {}
 ): Promise<boolean> {
 	try {
-		const res = await fetch('https://api.resend.com/emails', {
+		const res = await fetch(opts.url ?? DEFAULT_AUTH_CONFIG.resendUrl, {
 			method: 'POST',
 			headers: {
 				Authorization: `Bearer ${apiKey}`,
 				'Content-Type': 'application/json',
-				'User-Agent':
-					'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
+				'User-Agent': opts.userAgent ?? DEFAULT_AUTH_CONFIG.mailerUserAgent
 			},
 			body: JSON.stringify(msg)
 		});
@@ -205,7 +205,8 @@ export async function requestMagicLink(
 	});
 
 	const link = `${input.origin}${cfg.magicPagePath}?token=${token}`;
-	const mailer = cfg.mailer ?? ((m) => sendViaResend(cfg.resendApiKey as string, m));
+	const mailer = cfg.mailer ??
+		((m) => sendViaResend(cfg.resendApiKey as string, m, { url: cfg.resendUrl, userAgent: cfg.mailerUserAgent }));
 	const buildEmail = cfg.buildEmail ?? buildSignInEmail;
 	const emailParams: SignInEmailParams = {
 		appName: cfg.appName,
@@ -329,7 +330,7 @@ export async function signInWithGoogle(
 	};
 	if (!cfg.googleClientId) return fail('not-configured');
 	const idToken = input.idToken;
-	if (!idToken || idToken.length > 8192) return fail('invalid-token');
+	if (!idToken || idToken.length > cfg.googleMaxTokenLength) return fail('invalid-token');
 
 	// Pre-verification rate limit by IP (the email is only known after verification).
 	// A Google sign-in attempt is cheap for an attacker to mint (no email round-trip).
@@ -341,7 +342,8 @@ export async function signInWithGoogle(
 		clientId: cfg.googleClientId,
 		fetchCerts: input.fetchCerts,
 		now: input.now,
-		certsTtlMs: cfg.googleCertsTtlMs
+		certsTtlMs: cfg.googleCertsTtlMs,
+		certsUrl: cfg.googleCertsUrl
 	});
 	// One refusal for every verification failure — never say which (no oracle).
 	if (!verified.ok) return fail('invalid-token');

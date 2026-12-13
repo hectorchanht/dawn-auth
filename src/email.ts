@@ -21,6 +21,7 @@
 // The CODE leads the sign-in mail (subject + body, mirroring Meta's OTP shape so Gmail's
 // "Copy code" detector fires) while the magic link is the instant path.
 
+import { DEFAULT_AUTH_CONFIG } from './config.js';
 import { escapeHtml } from './core.js';
 
 // ---------------------------------------------------------------------------------------
@@ -129,7 +130,7 @@ export function inkOn(brandColor: string): string {
 
 /** Validated theme: a malformed colour never breaks the layout or injects CSS (falls back to Dawn teal). */
 export function resolveEmailTheme(t: EmailTheme): Required<EmailTheme> {
-	const brandColor = HEX_RE.test(t.brandColor) ? t.brandColor : '#00c2b8';
+	const brandColor = HEX_RE.test(t.brandColor) ? t.brandColor : DEFAULT_AUTH_CONFIG.brandColor;
 	const brandInk = t.brandInk && HEX_RE.test(t.brandInk) ? t.brandInk : inkOn(brandColor);
 	return { brandColor, brandInk };
 }

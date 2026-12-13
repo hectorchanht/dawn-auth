@@ -131,7 +131,7 @@ await authClient.logout();
 
 | module | contents |
 |---|---|
-| `config` | `defineAuth()` — validated app config (branding, cookie, schemes, TTLs, rate limits, mailer override) |
+| `config` | `defineAuth()` + `DEFAULT_AUTH_CONFIG` — validated app config (branding, cookie, schemes, TTLs, rate limits, mailer override) |
 | `core` | pure primitives: token/code minting, SHA-256 helpers, cookie + bearer extraction, deep-link build/parse, `diagLine` (the real error), constant-time compare |
 | `google` | `verifyGoogleIdToken` — RS256 vs Google JWKS (kid-matched), aud/iss/exp/email_verified; never throws |
 | `email` | the **Dawn Email Standard**: `renderDawnEmail` (generic header/content/footer layout, bulletproof CTA, copyable code card, schema.org JSON-LD, light + dark, preheader), `buildSignInEmail` on top of it (en + zh-Hant), `checkDawnEmailStandard` — the render gate, and `checkSignInPair` — magic link + code in the same email |
@@ -140,7 +140,7 @@ await authClient.logout();
 | `client` | `DawnAuthClient` — browser session client, web + native bearer seam |
 | `messages` | default English UI copy for the result unions |
 
-## Configuration (v0.2.0 — max-config principle)
+## Options
 
 `defineAuth()` exposes every knob a reasonable app would want; zero-config defaults keep the APP AUTH STANDARD semantics (magic link + code, mutual burn, single-use, 15-min TTL, 5 attempts):
 
@@ -181,20 +181,63 @@ defineAuth({
   },
 
   googleCertsTtlMs: 30 * 60 * 1000, // default 1h
-  // magicLinkTtlMs, sessionTtlMs, magicLinkLimits, verifyCodeLimits, googleLimits,
-  // nativeSchemes, magicPagePath, brandColor, mailer — as before
+  // every other knob: see the Options tables below
 });
 ```
 
-Client knobs (`new DawnAuthClient({...})`):
+### Server — `defineAuth(config)`
 
-| option | default | notes |
-|---|---|---|
-| `codeLength` | `6` | must match the server's `codeLength` (client-side shape check) |
-| `requestTimeoutMs` | `15000` | timeout for sign-in POSTs |
-| `probeTimeoutMs` | `8000` | timeout for the post-failure differential probe |
+Every default lives in the frozen, exported **`DEFAULT_AUTH_CONFIG`** — the one copy the code itself reads (read or spread it; never re-declare the numbers in an app). `MAX_CODE_ATTEMPTS`, `SESSION_MAX_AGE_SECONDS` and `GOOGLE_CERTS_URL` are derived from it.
 
-New exports: `codeRe`, `SessionCookieAttrs` / `ResolvedSessionCookieAttrs`, `EmailCopy`, `DEFAULT_EMAIL_COPY`, `resolveEmailCopy`, `ttlText`, `AuthEvent`.
+| option | type | default | why |
+|---|---|---|---|
+| `appName` | `string` | — (required) | brand name in the email + UI copy |
+| `domain` | `string` | — (required) | email footer domain |
+| `from` | `string` | — (required) | own-domain rule: no default, so a misconfigured app fails closed |
+| `resendApiKey` | `string` | — | needed by `requestMagicLink` with the default mailer |
+| `googleClientId` | `string` | — | the `aud` every Google ID token must carry; needed by `signInWithGoogle` |
+| `cookieName` | `string` | `'<slug>_session'` | derived from `appName` |
+| `cookie` | `{ sameSite, secure, path, domain, httpOnly }` | `{ sameSite: 'Lax', secure: true, path: '/', httpOnly: true }` | `domain` unset = host-only; set it for subdomain SSO |
+| `nativeSchemes` | `string[]` | `[]` | exact-match deep-link allowlist; empty = web-only, the scheme field is refused |
+| `magicPagePath` | `string` | `'/auth/magic'` | where the emailed link lands |
+| `brandColor` | hex `string` | `'#00c2b8'` (Dawn teal) | email accent; also the fallback for a bad hex |
+| `magicLinkTtlMs` | `number` | `900000` (15 min) | link + code lifetime; the email's `{ttl}` follows |
+| `sessionTtlMs` | `number` | `2592000000` (30 days) | session row + cookie lifetime |
+| `codeLength` | `number` 4–9 | `6` | validated at boot (rejection sampling stays inside uint32) |
+| `maxCodeAttempts` | `number` ≥ 1 | `5` | wrong guesses before a code dies; the email's `{attempts}` follows |
+| `googleCertsTtlMs` | `number` | `3600000` (1 h) | how long fetched Google JWKS are trusted |
+| `magicLinkLimits` | `{ perEmail, perIp }` | 3/email + 10/IP per 10 min | mail-send abuse cap |
+| `verifyCodeLimits` | `{ perEmail, perIp }` | 10/email + 50/IP per 10 min | brute-force cap on top of `maxCodeAttempts` |
+| `googleLimits` | `{ perIp, perEmail }` | 10/IP + 10/email per 10 min | Google tokens cost an attacker nothing to mint |
+| `resendUrl` | `string` | `'https://api.resend.com/emails'` | point the default mailer at a proxy / regional endpoint |
+| `mailerUserAgent` | `string` | desktop Chrome UA | load-bearing: Resend's Cloudflare front door 403s (error 1010) bare default UAs |
+| `googleMaxTokenLength` | `number` ≥ 1 | `8192` | longer Google tokens are refused before any crypto runs |
+| `googleCertsUrl` | `string` | `'https://www.googleapis.com/oauth2/v3/certs'` | JWKS mirror / test endpoint; the cert cache is keyed by URL |
+| `emailCopy` | `EmailCopy` | `DEFAULT_EMAIL_COPY` (per locale) | replace only the strings you set |
+| `buildEmail` | `(p) => { subject, html, text }` | `buildSignInEmail` | full redesign escape hatch |
+| `onEvent` | `(e: AuthEvent) => void` | none | lifecycle hook; a throwing listener never breaks auth |
+| `mailer` | `(msg) => Promise<boolean>` | `sendViaResend` | swap the sender without touching call sites |
+
+Fixed on purpose (not options): the hash namespaces `magic:` / `code:` / `session:` — they are security-critical, and changing one would orphan every live token.
+
+### Browser client — `new DawnAuthClient(options)`
+
+Literal defaults live in the frozen, exported **`DEFAULT_CLIENT_OPTIONS`**.
+
+| option | type | default | why |
+|---|---|---|---|
+| `baseUrl` | `string` | `''` (same origin) | API origin when the client and server differ, e.g. `'https://api.app.lol'` |
+| `routes` | `Partial<DawnAuthRoutes>` | `/api/auth/{session,magic-link,verify,verify-code,google,logout}` | merged over the defaults: set only the paths your server mounts elsewhere |
+| `isNative` | `boolean \| () => boolean` | `false` | `true` on Capacitor etc. — enables the bearer seam |
+| `storage` | `{ getItem, setItem, removeItem }` | guarded `localStorage` | where the native bearer persists |
+| `tokenStorageKey` | `string` | `'dawn:auth-token:v1'` | storage key for the native bearer — set a per-app key |
+| `codeLength` | `number` | `6` | must match the server's `codeLength` (client-side shape check) |
+| `requestTimeoutMs` | `number` | `15000` | timeout for sign-in POSTs |
+| `probeTimeoutMs` | `number` | `8000` | timeout for the post-failure differential probe |
+| `fetchImpl` | `typeof fetch` | `globalThis.fetch` | inject for tests / custom transports |
+| `onNativeGoogleSignOut` | `() => Promise<void>` | none | release the Play-Services identity on logout |
+
+`DawnAuthRoutes` keys: `session`, `magicLink`, `verify`, `verifyCode`, `google`, `logout`.
 
 ## Dawn Email Standard (0.2.2)
 

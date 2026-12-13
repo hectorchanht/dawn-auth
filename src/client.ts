@@ -17,7 +17,24 @@ import {
 	isValidEmail,
 	type AccountUser
 } from './core.js';
+import { DEFAULT_AUTH_CONFIG } from './config.js';
 import type { RequestLinkResult, VerifyCodeResult } from './service.js';
+
+/** The server routes the client calls (paths, appended to `baseUrl`). */
+export interface DawnAuthRoutes {
+	/** GET — boot probe + differential probe. */
+	session: string;
+	/** POST — request a magic link + code. */
+	magicLink: string;
+	/** POST — redeem a magic-link token. */
+	verify: string;
+	/** POST — verify the emailed code. */
+	verifyCode: string;
+	/** POST — exchange a Google ID token. */
+	google: string;
+	/** POST — destroy the session. */
+	logout: string;
+}
 
 /**
  * Client-side requestLink outcomes: the service union plus the two client-only
@@ -57,8 +74,13 @@ export interface DawnAuthClientOptions {
 		setItem(key: string, value: string): void;
 		removeItem(key: string): void;
 	};
-	/** Key for the persisted native bearer. Default '<slug>:auth-token:v1'. */
+	/** Key for the persisted native bearer. Default 'dawn:auth-token:v1' — set a per-app key. */
 	tokenStorageKey?: string;
+	/**
+	 * Server route paths, merged over the defaults (/api/auth/*) — set only the ones
+	 * your server mounts elsewhere, e.g. `{ session: '/auth/me' }`.
+	 */
+	routes?: Partial<DawnAuthRoutes>;
 	/** Sign-in code length in digits — must match the server's `codeLength`. Default 6. */
 	codeLength?: number;
 	/** Timeout for sign-in POSTs. Default 15000ms. */
@@ -69,6 +91,29 @@ export interface DawnAuthClientOptions {
 	 *  the next "Sign in with Google" re-prompts the account chooser. */
 	onNativeGoogleSignOut?: () => Promise<void>;
 }
+
+/**
+ * Every literal default DawnAuthClient fills in (frozen; read or spread it, never
+ * re-declare). `fetchImpl` defaults to globalThis.fetch, `storage` to a guarded
+ * localStorage, `onNativeGoogleSignOut` to none.
+ */
+export const DEFAULT_CLIENT_OPTIONS = Object.freeze({
+	baseUrl: '',
+	isNative: false as boolean,
+	tokenStorageKey: 'dawn:auth-token:v1',
+	/** Mirrors the server default (DEFAULT_AUTH_CONFIG.codeLength). */
+	codeLength: DEFAULT_AUTH_CONFIG.codeLength,
+	requestTimeoutMs: 15_000,
+	probeTimeoutMs: 8_000,
+	routes: Object.freeze({
+		session: '/api/auth/session',
+		magicLink: '/api/auth/magic-link',
+		verify: '/api/auth/verify',
+		verifyCode: '/api/auth/verify-code',
+		google: '/api/auth/google',
+		logout: '/api/auth/logout'
+	}) as Readonly<DawnAuthRoutes>
+});
 
 const FAILED: VerifyResult = { ok: false, scheme: null, token: null };
 
@@ -86,11 +131,19 @@ function defaultStorage(): DawnAuthClientOptions['storage'] {
 	}
 }
 
+function stripUndefined<T extends object>(o: T | undefined): Partial<T> {
+	if (!o) return {};
+	return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as Partial<T>;
+}
+
 export class DawnAuthClient {
 	private opts: Required<
 		Pick<DawnAuthClientOptions, 'baseUrl' | 'fetchImpl' | 'tokenStorageKey' | 'codeLength' | 'requestTimeoutMs' | 'probeTimeoutMs'>
 	> &
-		Pick<DawnAuthClientOptions, 'storage' | 'onNativeGoogleSignOut'> & { isNative: () => boolean };
+		Pick<DawnAuthClientOptions, 'storage' | 'onNativeGoogleSignOut'> & {
+			isNative: () => boolean;
+			routes: DawnAuthRoutes;
+		};
 	private listeners = new Set<(snap: AuthSnapshot) => void>();
 	private bearer: string | null = null;
 	private loaded = false;
@@ -100,14 +153,16 @@ export class DawnAuthClient {
 	lastLinkDiag: string | null = null;
 
 	constructor(opts: DawnAuthClientOptions = {}) {
-		const isNative = opts.isNative ?? false;
+		const D = DEFAULT_CLIENT_OPTIONS;
+		const isNative = opts.isNative ?? D.isNative;
 		this.opts = {
-			baseUrl: opts.baseUrl ?? '',
+			baseUrl: opts.baseUrl ?? D.baseUrl,
 			fetchImpl: opts.fetchImpl ?? fetch.bind(globalThis),
-			tokenStorageKey: opts.tokenStorageKey ?? 'dawn:auth-token:v1',
-			codeLength: opts.codeLength ?? 6,
-			requestTimeoutMs: opts.requestTimeoutMs ?? 15_000,
-			probeTimeoutMs: opts.probeTimeoutMs ?? 8_000,
+			tokenStorageKey: opts.tokenStorageKey ?? D.tokenStorageKey,
+			codeLength: opts.codeLength ?? D.codeLength,
+			requestTimeoutMs: opts.requestTimeoutMs ?? D.requestTimeoutMs,
+			probeTimeoutMs: opts.probeTimeoutMs ?? D.probeTimeoutMs,
+			routes: { ...D.routes, ...stripUndefined(opts.routes) },
 			isNative: typeof isNative === 'function' ? isNative : () => isNative,
 			storage: opts.storage ?? defaultStorage(),
 			onNativeGoogleSignOut: opts.onNativeGoogleSignOut
@@ -158,7 +213,7 @@ export class DawnAuthClient {
 					this.bearer = null;
 				}
 			}
-			const res = await this.authedFetch('/api/auth/session');
+			const res = await this.authedFetch(this.opts.routes.session);
 			const body = (await res.json().catch(() => null)) as { user: AccountUser | null } | null;
 			this.user = body?.user ?? null;
 			// A native token the server no longer knows is dead weight — drop it so the
@@ -187,7 +242,7 @@ export class DawnAuthClient {
 		for (let attempt = 0; attempt < 2; attempt++) {
 			const t0 = Date.now();
 			try {
-				const res = await this.authedFetch('/api/auth/magic-link', {
+				const res = await this.authedFetch(this.opts.routes.magicLink, {
 					method: 'POST',
 					body: JSON.stringify({ email: clean, ...(opts?.scheme ? { scheme: opts.scheme } : {}) }),
 					signal: AbortSignal.timeout(this.opts.requestTimeoutMs)
@@ -221,7 +276,7 @@ export class DawnAuthClient {
 	private async probeDiag(): Promise<string> {
 		const t0 = Date.now();
 		try {
-			const res = await this.authedFetch('/api/auth/session', {
+			const res = await this.authedFetch(this.opts.routes.session, {
 				signal: AbortSignal.timeout(this.opts.probeTimeoutMs)
 			});
 			return ` || probe: HTTP ${res.status} @${Date.now() - t0}ms`;
@@ -235,7 +290,7 @@ export class DawnAuthClient {
 	/** Sign-in step 2 (called by the magic-link landing page): redeem the token. */
 	async verify(token: string): Promise<VerifyResult> {
 		try {
-			const res = await this.authedFetch('/api/auth/verify', {
+			const res = await this.authedFetch(this.opts.routes.verify, {
 				method: 'POST',
 				body: JSON.stringify({ token })
 			});
@@ -263,7 +318,7 @@ export class DawnAuthClient {
 	async signInWithGoogle(idToken: string): Promise<VerifyResult> {
 		if (!idToken) return FAILED;
 		try {
-			const res = await this.authedFetch('/api/auth/google', {
+			const res = await this.authedFetch(this.opts.routes.google, {
 				method: 'POST',
 				body: JSON.stringify({ idToken })
 			});
@@ -287,7 +342,7 @@ export class DawnAuthClient {
 		const cleanEmail = email.trim().toLowerCase();
 		if (!isValidEmail(cleanEmail) || !codeRe(this.opts.codeLength).test(code.trim())) return 'invalid';
 		try {
-			const res = await this.authedFetch('/api/auth/verify-code', {
+			const res = await this.authedFetch(this.opts.routes.verifyCode, {
 				method: 'POST',
 				body: JSON.stringify({ email: cleanEmail, code: code.trim() })
 			});
@@ -321,7 +376,7 @@ export class DawnAuthClient {
 		this.bearer = token;
 		this.persistBearer();
 		try {
-			const res = await this.authedFetch('/api/auth/session');
+			const res = await this.authedFetch(this.opts.routes.session);
 			const body = (await res.json().catch(() => null)) as { user: AccountUser | null } | null;
 			this.user = body?.user ?? null;
 		} catch {
@@ -338,7 +393,7 @@ export class DawnAuthClient {
 	/** Sign out: delete the server session (best-effort), drop every local credential. */
 	async logout(): Promise<void> {
 		try {
-			await this.authedFetch('/api/auth/logout', { method: 'POST' });
+			await this.authedFetch(this.opts.routes.logout, { method: 'POST' });
 		} catch {
 			/* unreachable server — the local sign-out below still applies */
 		}
