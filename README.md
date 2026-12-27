@@ -1,22 +1,24 @@
 # @dawn-studio/auth
 
-The Dawn Studio **app-auth standard**, extracted from OpenMusic (the reference implementation, live since 2026-10-20):
+**[繁體中文](README.md) | [English](README.en.md)**
 
-- **Magic link** — click to sign in (15-min, single-use; mail-scanner-safe: the link lands on a page that POSTs the token, so prefetch can't burn it)
-- **6-digit code** — in the same email, typed into the app (the native path: no browser, no deep link)
-- **Google sign-in** — no Firebase, no new infra: Google only proves identity via ID token (RS256 vs Google JWKS); the app's own session infra takes over
+Dawn Studio 的 **app-auth 標準**，抽取自 OpenMusic（參考實作，自 2026-10-20 起上線）：
 
-Link and code are **two credentials for one login intent**: either consumes it; both single-use, 15-min; the code dies after 5 wrong attempts. Same-email Google + magic-link + code resolve to **one user row** (upsert by email). Sessions are 30-day, stored as `SHA-256('session:'+token)` in D1, carried in an httpOnly cookie on web and as `Authorization: Bearer` on native.
+- **Magic link**：按一下即登入（15 分鐘有效，只能使用一次；不受郵件掃描器影響：連結開啟的頁面才以 POST 送出 token，所以 prefetch 不會把它用掉）
+- **6 位數字登入碼**：在同一封電郵內，於 app 中輸入（native 路徑：不需瀏覽器，不需 deep link）
+- **Google 登入**：不用 Firebase，不需新基建：Google 只以 ID token 證明身份（RS256，對照 Google JWKS）；之後由 app 自己的 session 基建接手
 
-Edge-safe (Web Crypto only), **zero runtime dependencies**, framework-agnostic.
+連結與登入碼是**同一次登入意圖的兩個憑證**：任何一個都可完成登入，並令兩者同時失效；兩者均只能使用一次，15 分鐘有效；登入碼輸錯 5 次即作廢。同一電郵的 Google + magic link + 登入碼會對應到**同一個 user row**（按電郵 upsert）。Session 有效 30 日，以 `SHA-256('session:'+token)` 儲存於 D1；web 以 httpOnly cookie 傳送，native 則以 `Authorization: Bearer` 傳送。
 
-## Install
+Edge-safe（只用 Web Crypto），**零 runtime dependency**，不限 framework。
+
+## 安裝 Install
 
 ```bash
 npm i @dawn-studio/auth
 ```
 
-## Setup
+## 設定 Setup
 
 ```ts
 import { defineAuth, createD1Store } from '@dawn-studio/auth';
@@ -36,15 +38,15 @@ export const auth = defineAuth({
 export const store = createD1Store(env.ACCOUNTS_DB);
 ```
 
-Apply `schema.sql` to a **dedicated** D1 database (PII isolation: emails live here, never in the analytics DB):
+把 `schema.sql` 套用到**專用**的 D1 資料庫（PII 隔離：電郵只存放在此，絕不放入 analytics DB）：
 
 ```bash
 wrangler d1 execute accounts --file=node_modules/@dawn-studio/auth/schema.sql
 ```
 
-## Server routes
+## 伺服器 route
 
-The service layer owns the semantics; your routes own the HTTP shape (guards, CORS, body parsing). SvelteKit example:
+Service 層負責語意；你的 route 負責 HTTP 形式（guard、CORS、body parsing）。SvelteKit 例子：
 
 ```ts
 // POST /api/auth/magic-link
@@ -92,20 +94,20 @@ export const POST = async ({ request }) => {
 };
 ```
 
-Result unions (map each to your status / i18n key — the lib never localizes):
+結果 union（每項對應到你的 status／i18n key；本 lib 從不作本地化）：
 
-| function | results |
+| function | 結果 |
 |---|---|
 | `requestMagicLink` | `ok` · `invalid-email` · `invalid-scheme` · `rate-limited` · `not-configured` · `send-failed` |
-| `verifyMagicToken` | `{ok:true,…}` · `{ok:false, reason:'invalid-token'}` (one refusal for unknown/used/expired — no oracle) |
+| `verifyMagicToken` | `{ok:true,…}` · `{ok:false, reason:'invalid-token'}`（不存在／已使用／已過期一律同一種拒絕，不洩露線索） |
 | `verifyCode` | `ok` · `invalid` · `invalid-code` · `too-many-attempts` · `rate-limited` |
 | `signInWithGoogle` | `{ok:true,…}` · `{ok:false, reason:'invalid-token'|'rate-limited'|'not-configured'}` |
 
-`requestLinkMessages` / `verifyCodeMessages` / `googleSignInMessages` provide default English copy.
+`requestLinkMessages` / `verifyCodeMessages` / `googleSignInMessages` 提供預設英文文案。
 
-## Browser client
+## 瀏覽器 client
 
-Framework-agnostic (React/Vue/Svelte/vanilla). Web uses the httpOnly cookie; native (Capacitor etc.) persists the bearer and sends it as `Authorization: Bearer`.
+不限 framework（React/Vue/Svelte/vanilla）。Web 使用 httpOnly cookie；native（Capacitor 等）會保存 bearer，並以 `Authorization: Bearer` 送出。
 
 ```ts
 import { DawnAuthClient } from '@dawn-studio/auth';
@@ -127,22 +129,22 @@ await authClient.adoptNativeToken(token);     // deep-link callback handler
 await authClient.logout();
 ```
 
-## What each module does
+## 各 module 的職責
 
-| module | contents |
+| module | 內容 |
 |---|---|
-| `config` | `defineAuth()` + `DEFAULT_AUTH_CONFIG` — validated app config (branding, cookie, schemes, TTLs, rate limits, mailer override) |
-| `core` | pure primitives: token/code minting, SHA-256 helpers, cookie + bearer extraction, deep-link build/parse, `diagLine` (the real error), constant-time compare |
-| `google` | `verifyGoogleIdToken` — RS256 vs Google JWKS (kid-matched), aud/iss/exp/email_verified; never throws |
-| `email` | the **Dawn Email Standard**: `renderDawnEmail` (generic header/content/footer layout, bulletproof CTA, copyable code card, schema.org JSON-LD, light + dark, preheader), `buildSignInEmail` on top of it (en + zh-Hant), `checkDawnEmailStandard` — the render gate, and `checkSignInPair` — magic link + code in the same email |
-| `store` | `AuthStore` interface + `createD1Store()` (the house backend); `rateLimit` fixed-window helper |
-| `service` | the three flows + `getSessionUser` / `destroySession` — never-throw, typed results |
-| `client` | `DawnAuthClient` — browser session client, web + native bearer seam |
-| `messages` | default English UI copy for the result unions |
+| `config` | `defineAuth()` + `DEFAULT_AUTH_CONFIG`：經驗證的 app 設定（品牌、cookie、scheme、TTL、rate limit、mailer override） |
+| `core` | 純 function 基元：產生 token／登入碼、SHA-256 helper、抽取 cookie + bearer、建立／解析 deep link、`diagLine`（真正的錯誤）、constant-time compare |
+| `google` | `verifyGoogleIdToken`：RS256 對照 Google JWKS（按 kid 配對），檢查 aud/iss/exp/email_verified；從不 throw |
+| `email` | **Dawn 電郵標準**：`renderDawnEmail`（通用 header/content/footer 版面、bulletproof CTA、可複製的登入碼卡片、schema.org JSON-LD、淺色 + 深色、preheader）、建基於其上的 `buildSignInEmail`（en + zh-Hant）、render gate `checkDawnEmailStandard`，以及 `checkSignInPair`：magic link + 登入碼須在同一封電郵內 |
+| `store` | `AuthStore` interface + `createD1Store()`（Dawn 的標準 backend）；`rateLimit` fixed-window helper |
+| `service` | 三個登入流程 + `getSessionUser` / `destroySession`：從不 throw，結果均有 type |
+| `client` | `DawnAuthClient`：瀏覽器 session client，web + native bearer 接口 |
+| `messages` | 各結果 union 的預設英文 UI 文案 |
 
-## Options
+## 選項 Options
 
-`defineAuth()` exposes every knob a reasonable app would want; zero-config defaults keep the APP AUTH STANDARD semantics (magic link + code, mutual burn, single-use, 15-min TTL, 5 attempts):
+`defineAuth()` 開放一般 app 合理需要的所有設定；不作任何設定時，預設值保持 APP AUTH STANDARD 的語意（magic link + 登入碼、互相作廢、只能使用一次、15 分鐘 TTL、5 次嘗試）：
 
 ```ts
 defineAuth({
@@ -185,68 +187,68 @@ defineAuth({
 });
 ```
 
-### Server — `defineAuth(config)`
+### 伺服器：`defineAuth(config)`
 
-Every default lives in the frozen, exported **`DEFAULT_AUTH_CONFIG`** — the one copy the code itself reads (read or spread it; never re-declare the numbers in an app). `MAX_CODE_ATTEMPTS`, `SESSION_MAX_AGE_SECONDS` and `GOOGLE_CERTS_URL` are derived from it.
+所有預設值均位於已 freeze 並 export 的 **`DEFAULT_AUTH_CONFIG`**，亦即程式碼本身讀取的唯一一份（可讀取或 spread；切勿在 app 內重新宣告這些數字）。`MAX_CODE_ATTEMPTS`、`SESSION_MAX_AGE_SECONDS` 及 `GOOGLE_CERTS_URL` 均由它衍生。
 
-| option | type | default | why |
+| 選項 | type | 預設 | 原因 |
 |---|---|---|---|
-| `appName` | `string` | — (required) | brand name in the email + UI copy |
-| `domain` | `string` | — (required) | email footer domain |
-| `from` | `string` | — (required) | own-domain rule: no default, so a misconfigured app fails closed |
-| `resendApiKey` | `string` | — | needed by `requestMagicLink` with the default mailer |
-| `googleClientId` | `string` | — | the `aud` every Google ID token must carry; needed by `signInWithGoogle` |
-| `cookieName` | `string` | `'<slug>_session'` | derived from `appName` |
-| `cookie` | `{ sameSite, secure, path, domain, httpOnly }` | `{ sameSite: 'Lax', secure: true, path: '/', httpOnly: true }` | `domain` unset = host-only; set it for subdomain SSO |
-| `nativeSchemes` | `string[]` | `[]` | exact-match deep-link allowlist; empty = web-only, the scheme field is refused |
-| `magicPagePath` | `string` | `'/auth/magic'` | where the emailed link lands |
-| `brandColor` | hex `string` | `'#00c2b8'` (Dawn teal) | email accent; also the fallback for a bad hex |
-| `magicLinkTtlMs` | `number` | `900000` (15 min) | link + code lifetime; the email's `{ttl}` follows |
-| `sessionTtlMs` | `number` | `2592000000` (30 days) | session row + cookie lifetime |
-| `codeLength` | `number` 4–9 | `6` | validated at boot (rejection sampling stays inside uint32) |
-| `maxCodeAttempts` | `number` ≥ 1 | `5` | wrong guesses before a code dies; the email's `{attempts}` follows |
-| `googleCertsTtlMs` | `number` | `3600000` (1 h) | how long fetched Google JWKS are trusted |
-| `magicLinkLimits` | `{ perEmail, perIp }` | 3/email + 10/IP per 10 min | mail-send abuse cap |
-| `verifyCodeLimits` | `{ perEmail, perIp }` | 10/email + 50/IP per 10 min | brute-force cap on top of `maxCodeAttempts` |
-| `googleLimits` | `{ perIp, perEmail }` | 10/IP + 10/email per 10 min | Google tokens cost an attacker nothing to mint |
-| `resendUrl` | `string` | `'https://api.resend.com/emails'` | point the default mailer at a proxy / regional endpoint |
-| `mailerUserAgent` | `string` | desktop Chrome UA | load-bearing: Resend's Cloudflare front door 403s (error 1010) bare default UAs |
-| `googleMaxTokenLength` | `number` ≥ 1 | `8192` | longer Google tokens are refused before any crypto runs |
-| `googleCertsUrl` | `string` | `'https://www.googleapis.com/oauth2/v3/certs'` | JWKS mirror / test endpoint; the cert cache is keyed by URL |
-| `emailCopy` | `EmailCopy` | `DEFAULT_EMAIL_COPY` (per locale) | replace only the strings you set |
-| `buildEmail` | `(p) => { subject, html, text }` | `buildSignInEmail` | full redesign escape hatch |
-| `onEvent` | `(e: AuthEvent) => void` | none | lifecycle hook; a throwing listener never breaks auth |
-| `mailer` | `(msg) => Promise<boolean>` | `sendViaResend` | swap the sender without touching call sites |
+| `appName` | `string` | —（必填） | 電郵 + UI 文案中的品牌名稱 |
+| `domain` | `string` | —（必填） | 電郵 footer 的 domain |
+| `from` | `string` | —（必填） | 自有 domain 規則：不設預設值，設定有誤的 app 會 fail closed |
+| `resendApiKey` | `string` | — | 以預設 mailer 使用 `requestMagicLink` 時需要 |
+| `googleClientId` | `string` | — | 每個 Google ID token 必須帶有的 `aud`；`signInWithGoogle` 需要 |
+| `cookieName` | `string` | `'<slug>_session'` | 由 `appName` 衍生 |
+| `cookie` | `{ sameSite, secure, path, domain, httpOnly }` | `{ sameSite: 'Lax', secure: true, path: '/', httpOnly: true }` | 不設 `domain` = host-only；要做 subdomain SSO 才設定 |
+| `nativeSchemes` | `string[]` | `[]` | 完全相符的 deep-link allowlist；留空 = 只限 web，並拒絕 scheme 欄位 |
+| `magicPagePath` | `string` | `'/auth/magic'` | 電郵連結的目的頁面 |
+| `brandColor` | hex `string` | `'#00c2b8'`（Dawn teal） | 電郵強調色；hex 無效時亦以此作 fallback |
+| `magicLinkTtlMs` | `number` | `900000`（15 分鐘） | 連結 + 登入碼的有效期；電郵的 `{ttl}` 隨之改變 |
+| `sessionTtlMs` | `number` | `2592000000`（30 日） | session row + cookie 的有效期 |
+| `codeLength` | `number` 4–9 | `6` | 啟動時驗證（rejection sampling 保持在 uint32 之內） |
+| `maxCodeAttempts` | `number` ≥ 1 | `5` | 登入碼作廢前可輸錯的次數；電郵的 `{attempts}` 隨之改變 |
+| `googleCertsTtlMs` | `number` | `3600000`（1 小時） | 已取得的 Google JWKS 可信任多久 |
+| `magicLinkLimits` | `{ perEmail, perIp }` | 每 10 分鐘 3 次/email + 10 次/IP | 防止濫發郵件的上限 |
+| `verifyCodeLimits` | `{ perEmail, perIp }` | 每 10 分鐘 10 次/email + 50 次/IP | 在 `maxCodeAttempts` 之上的 brute-force 上限 |
+| `googleLimits` | `{ perIp, perEmail }` | 每 10 分鐘 10 次/IP + 10 次/email | 攻擊者產生 Google token 毫無成本 |
+| `resendUrl` | `string` | `'https://api.resend.com/emails'` | 讓預設 mailer 指向 proxy／地區 endpoint |
+| `mailerUserAgent` | `string` | 桌面版 Chrome UA | 不可或缺：Resend 前端的 Cloudflare 會以 403（error 1010）拒絕簡陋的預設 UA |
+| `googleMaxTokenLength` | `number` ≥ 1 | `8192` | 更長的 Google token 在執行任何 crypto 之前即被拒絕 |
+| `googleCertsUrl` | `string` | `'https://www.googleapis.com/oauth2/v3/certs'` | JWKS mirror／測試 endpoint；cert cache 以 URL 為 key |
+| `emailCopy` | `EmailCopy` | `DEFAULT_EMAIL_COPY`（按 locale） | 只取代你有設定的字串 |
+| `buildEmail` | `(p) => { subject, html, text }` | `buildSignInEmail` | 完全重新設計電郵時的 escape hatch |
+| `onEvent` | `(e: AuthEvent) => void` | 無 | lifecycle hook；listener throw 亦不會影響 auth |
+| `mailer` | `(msg) => Promise<boolean>` | `sendViaResend` | 更換寄送服務而不必改動 call site |
 
-Fixed on purpose (not options): the hash namespaces `magic:` / `code:` / `session:` — they are security-critical, and changing one would orphan every live token.
+刻意固定（不是選項）：hash namespace `magic:` / `code:` / `session:`。它們對安全至關重要，改動任何一個都會令所有有效 token 失效。
 
-### Browser client — `new DawnAuthClient(options)`
+### 瀏覽器 client：`new DawnAuthClient(options)`
 
-Literal defaults live in the frozen, exported **`DEFAULT_CLIENT_OPTIONS`**.
+字面預設值位於已 freeze 並 export 的 **`DEFAULT_CLIENT_OPTIONS`**。
 
-| option | type | default | why |
+| 選項 | type | 預設 | 原因 |
 |---|---|---|---|
-| `baseUrl` | `string` | `''` (same origin) | API origin when the client and server differ, e.g. `'https://api.app.lol'` |
-| `routes` | `Partial<DawnAuthRoutes>` | `/api/auth/{session,magic-link,verify,verify-code,google,logout}` | merged over the defaults: set only the paths your server mounts elsewhere |
-| `isNative` | `boolean \| () => boolean` | `false` | `true` on Capacitor etc. — enables the bearer seam |
-| `storage` | `{ getItem, setItem, removeItem }` | guarded `localStorage` | where the native bearer persists |
-| `tokenStorageKey` | `string` | `'dawn:auth-token:v1'` | storage key for the native bearer — set a per-app key |
-| `codeLength` | `number` | `6` | must match the server's `codeLength` (client-side shape check) |
-| `requestTimeoutMs` | `number` | `15000` | timeout for sign-in POSTs |
-| `probeTimeoutMs` | `number` | `8000` | timeout for the post-failure differential probe |
-| `fetchImpl` | `typeof fetch` | `globalThis.fetch` | inject for tests / custom transports |
-| `onNativeGoogleSignOut` | `() => Promise<void>` | none | release the Play-Services identity on logout |
+| `baseUrl` | `string` | `''`（same origin） | client 與伺服器不同 origin 時的 API origin，例如 `'https://api.app.lol'` |
+| `routes` | `Partial<DawnAuthRoutes>` | `/api/auth/{session,magic-link,verify,verify-code,google,logout}` | 與預設值合併：只需設定伺服器掛載於其他位置的 path |
+| `isNative` | `boolean \| () => boolean` | `false` | 在 Capacitor 等環境為 `true`，啟用 bearer 接口 |
+| `storage` | `{ getItem, setItem, removeItem }` | 受保護的 `localStorage` | native bearer 的保存位置 |
+| `tokenStorageKey` | `string` | `'dawn:auth-token:v1'` | native bearer 的 storage key；請為每個 app 設定不同的 key |
+| `codeLength` | `number` | `6` | 必須與伺服器的 `codeLength` 一致（client 端格式檢查） |
+| `requestTimeoutMs` | `number` | `15000` | 登入 POST 的 timeout |
+| `probeTimeoutMs` | `number` | `8000` | 失敗後 differential probe 的 timeout |
+| `fetchImpl` | `typeof fetch` | `globalThis.fetch` | 供測試／自訂 transport 注入 |
+| `onNativeGoogleSignOut` | `() => Promise<void>` | 無 | 登出時釋放 Play-Services 身份 |
 
-`DawnAuthRoutes` keys: `session`, `magicLink`, `verify`, `verifyCode`, `google`, `logout`.
+`DawnAuthRoutes` 的 key：`session`、`magicLink`、`verify`、`verifyCode`、`google`、`logout`。
 
-## Dawn Email Standard (0.2.2)
+## Dawn 電郵標準（0.2.2）
 
-Every customer-facing Dawn email (Hector, 2026-11-18) is a themed template, never a raw link:
-header / content / footer; one big table **CTA button** as the primary 1-click path (no
-naked token URL in the HTML); the code in a **copyable card** for cross-device use;
-**schema.org** `EmailMessage` + `ViewAction` JSON-LD; **light and dark** (light inline,
-dark via `prefers-color-scheme` + Outlook.com `[data-ogsc]`, `color-scheme` meta); a
-hidden **preheader**; a **plain-text** part; copy in the user's **app language**.
+每封面向客戶的 Dawn 電郵（Hector，2026-11-18）都是有主題的 template，絕不只是一條裸連結：
+header / content / footer；以一個大型 table **CTA 按鈕**作為主要的 1-click 路徑（HTML 內
+沒有外露的 token URL）；登入碼放在**可複製的卡片**，方便跨裝置使用；
+**schema.org** `EmailMessage` + `ViewAction` JSON-LD；**淺色及深色**（淺色 inline，
+深色經 `prefers-color-scheme` + Outlook.com `[data-ogsc]`、`color-scheme` meta）；
+隱藏的 **preheader**；**純文字**部分；文案使用用戶的 **app 語言**。
 
 ```ts
 import { buildSignInEmail, renderDawnEmail, checkDawnEmailStandard, checkSignInPair } from '@dawn-studio/auth';
@@ -266,30 +268,30 @@ expect(checkDawnEmailStandard(mail)).toEqual([]);
 expect(checkSignInPair(mail, { link, code })).toEqual([]);
 ```
 
-`requestMagicLink(store, auth, { email, origin, ip, locale })` passes `locale` through.
-Built-in copy: `en`, `zh-Hant` (every `zh*` tag); others fall back to `en`; `emailCopy`
-overrides still win.
+`requestMagicLink(store, auth, { email, origin, ip, locale })` 會把 `locale` 傳遞下去。
+內置文案：`en`、`zh-Hant`（所有 `zh*` tag）；其他語言 fallback 至 `en`；`emailCopy`
+的 override 仍然優先。
 
-## Security notes
+## 安全注意事項
 
-- Raw tokens **never touch the database** — only `SHA-256('magic:'|… 'code:'|'session:'+token)` are stored. A DB leak hands out no usable credential.
-- One refusal shape for unknown/used/expired/wrong (`invalid-token` / `invalid-code`) — no oracle for guessing.
-- Code hashes compared in constant time; the 6-digit space is never indexed (lookup is by email).
-- Google certs are cached 1h per isolate; `email_verified` must be boolean `true`.
-- The Resend send carries a browser User-Agent — Resend's front door 403s bare UAs (error 1010).
+- 原始 token **從不進入資料庫**，只儲存 `SHA-256('magic:'|… 'code:'|'session:'+token)`。即使 DB 外洩，亦不會交出任何可用憑證。
+- 不存在／已使用／已過期／錯誤一律以同一形式拒絕（`invalid-token` / `invalid-code`），不為猜測者提供線索。
+- 登入碼 hash 以 constant time 比較；6 位數字空間從不建立 index（按電郵查找）。
+- Google cert 在每個 isolate 內 cache 1 小時；`email_verified` 必須是 boolean `true`。
+- 經 Resend 寄送時帶有瀏覽器 User-Agent，因為 Resend 前端會以 403 拒絕簡陋的 UA（error 1010）。
 
-## Migrating an app (from OpenMusic's inline copy)
+## 遷移 app（由 OpenMusic 的 inline 版本）
 
-OpenMusic's `src/lib/auth/auth-core.ts` + the five `/api/auth/*` routes + `src/lib/stores/auth.svelte.ts` map 1:1 onto this lib. Deltas:
+OpenMusic 的 `src/lib/auth/auth-core.ts` + 五個 `/api/auth/*` route + `src/lib/stores/auth.svelte.ts` 與本 lib 一一對應。差異如下：
 
-- constants → `defineAuth()` fields (`SESSION_COOKIE_NAME` → `cookieName`, `GOOGLE_WEB_CLIENT_ID` → `googleClientId`, `NATIVE_APP_SCHEME` → `nativeSchemes`, `DEFAULT_MAGIC_LINK_FROM` → `from`)
+- 常數 → `defineAuth()` 欄位（`SESSION_COOKIE_NAME` → `cookieName`、`GOOGLE_WEB_CLIENT_ID` → `googleClientId`、`NATIVE_APP_SCHEME` → `nativeSchemes`、`DEFAULT_MAGIC_LINK_FROM` → `from`）
 - `verifyGoogleIdToken(token)` → `verifyGoogleIdToken(token, { clientId })`
 - `buildSignInEmail(link, code, to)` → `buildSignInEmail({ appName, domain, brandColor, link, code, toEmail })`
-- routes → thin wrappers over `requestMagicLink` / `verifyMagicToken` / `verifyCode` / `signInWithGoogle` / `getSessionUser` / `destroySession` with a `createD1Store(env.ACCOUNTS_DB)`
-- the Svelte store → `DawnAuthClient` (or keep the store and call the service from routes only)
+- route → 以 `createD1Store(env.ACCOUNTS_DB)` 配合 `requestMagicLink` / `verifyMagicToken` / `verifyCode` / `signInWithGoogle` / `getSessionUser` / `destroySession` 的薄 wrapper
+- Svelte store → `DawnAuthClient`（或保留 store，只在 route 呼叫 service）
 
-`user_sync` / the sync envelope stays per-app — it is data, not auth.
+`user_sync`／sync envelope 仍由各 app 自行處理：那是資料，不是 auth。
 
-## License
+## 授權條款
 
-Apache-2.0 — Dawn Studio.
+Apache-2.0，Dawn Studio。
