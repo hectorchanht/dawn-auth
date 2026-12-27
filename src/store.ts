@@ -32,7 +32,10 @@ export interface RateRow {
 
 export interface AuthStore {
 	// -- users ---------------------------------------------------------------
+	/** Null for a soft-deleted user (`deleted_at` set). */
 	findUserByEmail(email: string): Promise<AccountUser | null>;
+	/** Must succeed for an address whose only row is soft-deleted: that person gets a
+	 *  new, empty account and the old row is kept. */
 	createUser(email: string): Promise<AccountUser>;
 	// -- magic tokens (login intents) ----------------------------------------
 	insertMagicToken(row: Omit<MagicTokenRow, 'used' | 'code_attempts'>): Promise<void>;
@@ -46,8 +49,8 @@ export interface AuthStore {
 	deleteMagicToken(tokenHash: string): Promise<void>;
 	// -- sessions --------------------------------------------------------------
 	insertSession(s: SessionInsert): Promise<void>;
-	/** Resolve a session hash to its user (null when unknown/expired). The join means
-	 *  a deleted user invalidates their sessions for free. */
+	/** Resolve a session hash to its user (null when unknown/expired, or when the user
+	 *  is soft-deleted). */
 	findSessionUser(tokenHash: string, now: number): Promise<AccountUser | null>;
 	deleteSession(tokenHash: string): Promise<void>;
 	// -- fixed-window rate limits ----------------------------------------------
@@ -102,16 +105,40 @@ function rowToMagicToken(r: Record<string, unknown>): MagicTokenRow {
 	};
 }
 
+/**
+ * Run a query that uses `users.deleted_at`; on a database without that column, run
+ * `legacy` instead. An app can ship this version before it applies
+ * migrations/0001_users_deleted_at.sql: nobody can be soft-deleted without the column,
+ * so `legacy` gives the same answer. Every other error is rethrown.
+ */
+async function withDeletedAt<T>(query: () => Promise<T>, legacy: () => Promise<T>): Promise<T> {
+	try {
+		return await query();
+	} catch (e) {
+		if (!/no such column:\s*(\w+\.)?deleted_at/i.test(String(e))) throw e;
+		return legacy();
+	}
+}
+
 /** The house backend: Cloudflare D1 over schema.sql. */
 export function createD1Store(db: D1Like): AuthStore {
 	return {
 		async findUserByEmail(email) {
-			return db
-				.prepare('SELECT id, email FROM users WHERE email = ?')
-				.bind(email)
-				.first<AccountUser>();
+			const find = (live: string) =>
+				db.prepare(`SELECT id, email FROM users WHERE email = ?${live}`).bind(email).first<AccountUser>();
+			return withDeletedAt(() => find(' AND deleted_at IS NULL'), () => find(''));
 		},
 		async createUser(email) {
+			// email is UNIQUE, so a soft-deleted row still holds the address. Rename it to
+			// 'deleted:<id>:<email>': the address is free again and the old row recoverable.
+			await withDeletedAt<unknown>(
+				() =>
+					db
+						.prepare("UPDATE users SET email = 'deleted:' || id || ':' || email WHERE email = ? AND deleted_at IS NOT NULL")
+						.bind(email)
+						.run(),
+				async () => undefined
+			);
 			const id = crypto.randomUUID();
 			await db.prepare('INSERT INTO users (id, email) VALUES (?, ?)').bind(id, email).run();
 			return { id, email };
@@ -159,12 +186,14 @@ export function createD1Store(db: D1Like): AuthStore {
 				.run();
 		},
 		async findSessionUser(tokenHash, now) {
-			return db
-				.prepare(
-					'SELECT s.user_id AS id, u.email FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?'
-				)
-				.bind(tokenHash, now)
-				.first<AccountUser>();
+			const find = (live: string) =>
+				db
+					.prepare(
+						`SELECT s.user_id AS id, u.email FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?${live}`
+					)
+					.bind(tokenHash, now)
+					.first<AccountUser>();
+			return withDeletedAt(() => find(' AND u.deleted_at IS NULL'), () => find(''));
 		},
 		async deleteSession(tokenHash) {
 			await db.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(tokenHash).run();

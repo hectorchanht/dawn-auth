@@ -44,6 +44,24 @@ export const store = createD1Store(env.ACCOUNTS_DB);
 wrangler d1 execute accounts --file=node_modules/@dawn-studio/auth/schema.sql
 ```
 
+### 升級 0.4.0 之前的資料庫
+
+由 0.4.0 起，`users` 有 `deleted_at` 欄位。`schema.sql` 不能為現有 table 加欄位，須套用 migration 一次：
+
+```bash
+wrangler d1 execute accounts --remote --file=node_modules/@dawn-studio/auth/migrations/0001_users_deleted_at.sql
+```
+
+package 與 migration 先後皆可：未有該欄位時，登入一切如舊。
+
+### 刪除用戶
+
+預設 soft delete：`UPDATE users SET deleted_at = <epoch ms> WHERE id = ?`。該用戶的 session 即時失效。以同一電郵再登入，會開立全新的空帳戶；舊 row 保留，其電郵改為 `deleted:<id>:<email>`。如要還原，把 `deleted_at` 設回 `NULL`（電郵若已改名，亦須改回）。
+
+soft delete 後的 row 仍存有電郵。遇上資料刪除要求（GDPR Art. 17），須真正刪除該 row，並記錄原因。
+
+自行實作 `AuthStore` 的 app，須在 `findUserByEmail`、`createUser` 及 `findSessionUser` 套用相同規則。
+
 ## 伺服器 route
 
 Service 層負責語意；你的 route 負責 HTTP 形式（guard、CORS、body parsing）。SvelteKit 例子：

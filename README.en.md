@@ -44,6 +44,24 @@ Apply `schema.sql` to a **dedicated** D1 database (PII isolation: emails live he
 wrangler d1 execute accounts --file=node_modules/@dawn-studio/auth/schema.sql
 ```
 
+### Upgrading a database from before 0.4.0
+
+`users` has a `deleted_at` column since 0.4.0. `schema.sql` cannot add it to an existing table, so apply the migration once:
+
+```bash
+wrangler d1 execute accounts --remote --file=node_modules/@dawn-studio/auth/migrations/0001_users_deleted_at.sql
+```
+
+Package and migration can ship in either order: without the column, sign-in works as before.
+
+### Deleting a user
+
+Soft delete by default: `UPDATE users SET deleted_at = <epoch ms> WHERE id = ?`. The user's sessions stop working at once. Signing in again with the same address opens a new, empty account; the old row stays, with its email renamed to `deleted:<id>:<email>`. To restore a user, set `deleted_at` back to `NULL` (and the email, if it was renamed).
+
+A soft-deleted row still holds the email. For an erasure request (GDPR Art. 17), really delete the row and record the reason.
+
+An app with its own `AuthStore` applies the same rules in `findUserByEmail`, `createUser` and `findSessionUser`.
+
 ## Server routes
 
 The service layer owns the semantics; your routes own the HTTP shape (guards, CORS, body parsing). SvelteKit example:

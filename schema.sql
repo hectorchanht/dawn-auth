@@ -8,7 +8,10 @@
 
 CREATE TABLE IF NOT EXISTS users (
 	id TEXT PRIMARY KEY,
-	email TEXT NOT NULL UNIQUE
+	email TEXT NOT NULL UNIQUE,
+	-- Soft delete: epoch ms, NULL = live. Sign-in and session reads skip deleted users.
+	-- A database created before 0.4.0 gets this column from migrations/0001_users_deleted_at.sql.
+	deleted_at INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS magic_tokens (
