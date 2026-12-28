@@ -8,7 +8,7 @@ The Dawn Studio **app-auth standard**, extracted from OpenMusic (the reference i
 - **6-digit code** — in the same email, typed into the app (the native path: no browser, no deep link)
 - **Google sign-in** — no Firebase, no new infra: Google only proves identity via ID token (RS256 vs Google JWKS); the app's own session infra takes over
 
-Link and code are **two credentials for one login intent**: either consumes it; both single-use, 15-min; the code dies after 5 wrong attempts. Same-email Google + magic-link + code resolve to **one user row** (upsert by email). Sessions are 30-day, stored as `SHA-256('session:'+token)` in D1, carried in an httpOnly cookie on web and as `Authorization: Bearer` on native.
+Link and code are **two credentials for one login intent**: either consumes it; both single-use, 15-min; the code dies after 5 wrong attempts. Same-email Google + magic-link + code resolve to **one user row** (upsert by email). Sessions slide: 30 days from the last extension, at most 180 days from sign-in. They are stored as `SHA-256('session:'+token)` in D1, carried in an httpOnly cookie on web and as `Authorization: Bearer` on native.
 
 Edge-safe (Web Crypto only), **zero runtime dependencies**, framework-agnostic.
 
@@ -62,6 +62,20 @@ A soft-deleted row still holds the email. For an erasure request (GDPR Art. 17),
 
 An app with its own `AuthStore` applies the same rules in `findUserByEmail`, `createUser` and `findSessionUser`.
 
+### Databases from before 0.5.0
+
+From 0.5.0 `sessions` has `created_at`, which the 180-day cap counts from. Apply once:
+
+```bash
+wrangler d1 execute accounts --remote --file=node_modules/@dawn-studio/auth/migrations/0002_sessions_created_at.sql
+```
+
+Package first or migration first, both work: without the column, sessions keep their fixed 30 days. An app with its own `AuthStore` gets sliding sessions by adding `findSession` and `extendSession`.
+
+### Subdomain sign-in
+
+An app whose `domain` is on `dawnstudio.app` sets its cookie for `.dawnstudio.app`. The cookie then reaches every subdomain, but one sign-in for two apps also needs the same `cookieName` **and** the same accounts database: a session is a row in the database that issued it. Do not share a `cookieName` between apps with separate databases, because each sign-in would overwrite the other app's session. A browser refuses this cookie on any other host (a `workers.dev` preview, localhost): use `cookie: { domain: '' }` there.
+
 ## Server routes
 
 The service layer owns the semantics; your routes own the HTTP shape (guards, CORS, body parsing). SvelteKit example:
@@ -96,11 +110,13 @@ export const POST = async ({ request }) => {
 // signInWithGoogle(store, auth, { idToken, ip }).
 
 // GET /api/auth/session
-import { getSessionUser } from '@dawn-studio/auth';
+import { getSession } from '@dawn-studio/auth';
 export const GET = async ({ request }) => {
-  const user = await getSessionUser(store, auth, request); // cookie OR bearer
-  return Response.json({ user }); // always 200; null = signed out
+  const s = await getSession(store, auth, request); // cookie OR bearer
+  // Always 200; null = signed out. The renewed cookie keeps an active browser signed in.
+  return Response.json({ user: s?.user ?? null }, { headers: s?.setCookie ? { 'Set-Cookie': s.setCookie } : {} });
 };
+// Every other route that only needs the user: getSessionUser(store, auth, request).
 
 // POST /api/auth/logout
 import { destroySession } from '@dawn-studio/auth';
@@ -181,7 +197,7 @@ defineAuth({
     sameSite: 'Strict',   // default 'Lax'
     secure: true,          // default true
     path: '/',             // default '/'
-    domain: '.clipbin.lol',// optional — subdomain SSO
+    domain: '.clipbin.lol',// default: '.dawnstudio.app' on that domain, else host-only
     httpOnly: true,        // default true
   },
 
@@ -217,12 +233,13 @@ Every default lives in the frozen, exported **`DEFAULT_AUTH_CONFIG`** — the on
 | `resendApiKey` | `string` | — | needed by `requestMagicLink` with the default mailer |
 | `googleClientId` | `string` | — | the `aud` every Google ID token must carry; needed by `signInWithGoogle` |
 | `cookieName` | `string` | `'<slug>_session'` | derived from `appName` |
-| `cookie` | `{ sameSite, secure, path, domain, httpOnly }` | `{ sameSite: 'Lax', secure: true, path: '/', httpOnly: true }` | `domain` unset = host-only; set it for subdomain SSO |
+| `cookie` | `{ sameSite, secure, path, domain, httpOnly }` | `{ sameSite: 'Lax', secure: true, path: '/', httpOnly: true }` | `domain` defaults to `.dawnstudio.app` for an app on that domain, otherwise host-only; `''` forces host-only. See [Subdomain sign-in](#subdomain-sign-in) |
 | `nativeSchemes` | `string[]` | `[]` | exact-match deep-link allowlist; empty = web-only, the scheme field is refused |
 | `magicPagePath` | `string` | `'/auth/magic'` | where the emailed link lands |
 | `brandColor` | hex `string` | `'#00c2b8'` (Dawn teal) | email accent; also the fallback for a bad hex |
 | `magicLinkTtlMs` | `number` | `900000` (15 min) | link + code lifetime; the email's `{ttl}` follows |
-| `sessionTtlMs` | `number` | `2592000000` (30 days) | session row + cookie lifetime |
+| `sessionTtlMs` | `number` | `2592000000` (30 days) | idle lifetime of the session row + cookie; use in its second half extends it |
+| `sessionMaxAgeMs` | `number` ≥ `sessionTtlMs` | `15552000000` (180 days) | absolute lifetime from sign-in; set it equal to `sessionTtlMs` to turn the sliding off |
 | `codeLength` | `number` 4–9 | `6` | validated at boot (rejection sampling stays inside uint32) |
 | `maxCodeAttempts` | `number` ≥ 1 | `5` | wrong guesses before a code dies; the email's `{attempts}` follows |
 | `googleCertsTtlMs` | `number` | `3600000` (1 h) | how long fetched Google JWKS are trusted |

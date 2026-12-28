@@ -10,7 +10,7 @@
 //   const store = createD1Store(env.ACCOUNTS_DB);
 //   const result = await requestMagicLink(store, auth, { email, origin, ip });
 
-export { defineAuth, DEFAULT_AUTH_CONFIG } from './config.js';
+export { defineAuth, DEFAULT_AUTH_CONFIG, DAWN_SSO_DOMAIN } from './config.js';
 export type {
 	AuthConfig,
 	ResolvedAuthConfig,
@@ -34,6 +34,7 @@ export {
 	timingSafeEqual,
 	isValidEmail,
 	getSessionTokenFromCookie,
+	getSessionCookieTokens,
 	getBearerToken,
 	getAuthToken,
 	buildSessionCookie,
@@ -81,7 +82,7 @@ export type {
 } from './email.js';
 
 export { createD1Store, rateLimit } from './store.js';
-export type { AuthStore, MagicTokenRow, SessionInsert, RateRow, D1Like } from './store.js';
+export type { AuthStore, MagicTokenRow, SessionInsert, SessionRecord, RateRow, D1Like } from './store.js';
 
 export {
 	issueSessionForEmail,
@@ -90,6 +91,7 @@ export {
 	verifyMagicToken,
 	verifyCode,
 	signInWithGoogle,
+	getSession,
 	getSessionUser,
 	destroySession,
 	sessionCookie,
@@ -103,6 +105,7 @@ export type {
 	VerifyCodeServiceResult,
 	GoogleSignInResult,
 	AuthEvent,
+	CurrentSession,
 	RequestMagicLinkInput,
 	VerifyCodeInput,
 	GoogleSignInInput

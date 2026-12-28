@@ -20,7 +20,8 @@ import {
 	clearSessionCookie,
 	clientIp,
 	codeRe,
-	getAuthToken,
+	getBearerToken,
+	getSessionCookieTokens,
 	isAllowedScheme,
 	isValidEmail,
 	randomCode,
@@ -108,7 +109,8 @@ export async function issueSessionForEmail(
 	if (!user) user = await store.createUser(email);
 	const token = randomToken(32);
 	const hash = await sha256hex('session:' + token);
-	await store.insertSession({ token_hash: hash, user_id: user.id, expires_at: Date.now() + sessionTtlMs });
+	const now = Date.now();
+	await store.insertSession({ token_hash: hash, user_id: user.id, expires_at: now + sessionTtlMs, created_at: now });
 	return { user, token };
 }
 
@@ -365,23 +367,94 @@ export async function signInWithGoogle(
 	return { ok: true, user, sessionToken, scheme: null };
 }
 
+/** Every session token the request carries: cookies first (web), then the bearer (native). */
+function requestTokens(request: Request, cfg: ResolvedAuthConfig): { token: string; cookie: boolean }[] {
+	const out = getSessionCookieTokens(request, cfg.cookieName).map((token) => ({ token, cookie: true }));
+	const bearer = getBearerToken(request);
+	if (bearer && TOKEN_RE.test(bearer)) out.push({ token: bearer, cookie: false });
+	return out;
+}
+
 /**
- * Who is signed in on this request: accepts EITHER the httpOnly session cookie (web)
- * OR an `Authorization: Bearer <token>` header (native) — getAuthToken owns that seam.
+ * Resolve a session and slide it: in the second half of its idle life it is extended to
+ * now + sessionTtlMs, never past created_at + sessionMaxAgeMs. That is one write per
+ * session per half-life, not one per request.
+ */
+async function readSession(
+	store: AuthStore,
+	cfg: ResolvedAuthConfig,
+	hash: string,
+	now: number
+): Promise<{ user: AccountUser; expiresAt: number | null } | null> {
+	const s = store.findSession && store.extendSession ? await store.findSession(hash, now) : 'unsupported';
+	if (s === 'unsupported') {
+		const user = await store.findSessionUser(hash, now);
+		return user && { user, expiresAt: null };
+	}
+	if (!s) return null;
+	// A session from before the column existed was never extended, so its start is exact.
+	const createdAt = s.created_at ?? s.expires_at - cfg.sessionTtlMs;
+	const cap = createdAt + cfg.sessionMaxAgeMs;
+	if (cap <= now) return null;
+	let expiresAt = Math.min(s.expires_at, cap);
+	const next = Math.min(now + cfg.sessionTtlMs, cap);
+	if (expiresAt - now < cfg.sessionTtlMs / 2 && next > expiresAt) {
+		try {
+			await store.extendSession!(hash, next, createdAt);
+			expiresAt = next;
+		} catch {
+			/* the session still has life left; the next request tries again */
+		}
+	}
+	return { user: s.user, expiresAt };
+}
+
+export interface CurrentSession {
+	user: AccountUser;
+	/**
+	 * `Set-Cookie` value to put on the response, or null for a bearer request. The browser
+	 * drops a cookie at its Max-Age whatever the server row says, so the session route must
+	 * send this for the sliding to reach web users.
+	 */
+	setCookie: string | null;
+}
+
+/**
+ * Who is signed in, plus the renewed cookie: use it in the app's session route, the one
+ * its client calls at boot. Accepts the httpOnly cookie (web) or a bearer (native).
+ */
+export async function getSession(
+	store: AuthStore,
+	cfg: ResolvedAuthConfig,
+	request: Request
+): Promise<CurrentSession | null> {
+	const now = Date.now();
+	for (const { token, cookie } of requestTokens(request, cfg)) {
+		const s = await readSession(store, cfg, await sha256hex('session:' + token), now);
+		if (!s) continue;
+		const setCookie =
+			cookie && s.expiresAt !== null
+				? buildSessionCookie(token, cfg.cookieName, Math.floor((s.expiresAt - now) / 1000), cfg.cookie)
+				: null;
+		return { user: s.user, setCookie };
+	}
+	return null;
+}
+
+/**
+ * Who is signed in on this request, for every route that only needs the user. It extends
+ * the session row like getSession, but cannot renew the browser's cookie.
  */
 export async function getSessionUser(
 	store: AuthStore,
 	cfg: ResolvedAuthConfig,
 	request: Request
 ): Promise<AccountUser | null> {
-	const token = getAuthToken(request, cfg.cookieName);
-	if (!token) return null;
-	const hash = await sha256hex('session:' + token);
-	return store.findSessionUser(hash, Date.now());
+	return (await getSession(store, cfg, request))?.user ?? null;
 }
 
 /**
- * Destroy the session for whichever credential the request carried (cookie OR bearer).
+ * Destroy every session the request carried (cookies and bearer).
  * Returns the clearing Set-Cookie value; the route always answers 200 — signing out
  * must succeed from the client's point of view even when the session was already gone.
  */
@@ -390,8 +463,7 @@ export async function destroySession(
 	cfg: ResolvedAuthConfig,
 	request: Request
 ): Promise<{ clearCookie: string }> {
-	const token = getAuthToken(request, cfg.cookieName);
-	if (token) {
+	for (const { token } of requestTokens(request, cfg)) {
 		await store.deleteSession(await sha256hex('session:' + token));
 	}
 	emit(cfg, { type: 'session.destroyed', at: Date.now() });

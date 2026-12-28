@@ -1,16 +1,11 @@
 // Soft delete (R3, conv-575) on a real SQLite: the store's SQL runs against schema.sql,
 // the pre-0.4.0 users table, and that table after migrations/0001.
-import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { defineAuth } from '../src/config.js';
 import { getSessionUser, issueSessionForEmail } from '../src/service.js';
-import { createD1Store, type D1Like } from '../src/store.js';
 import { req } from './helpers.js';
+import { file, open } from './sqlite.js';
 
-// getBuiltinModule: vite 5 does not know node:sqlite and fails to resolve an import of it.
-const { DatabaseSync } = (process as any).getBuiltinModule('node:sqlite');
-
-const file = (p: string) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
 const SCHEMA = file('schema.sql');
 const MIGRATION = file('migrations/0001_users_deleted_at.sql');
 // users exactly as 0.1.0–0.3.0 shipped it; the other tables have not changed.
@@ -18,20 +13,6 @@ const OLD_USERS = 'CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT NOT NULL 
 
 const cfg = defineAuth({ appName: 'T', domain: 't.test', from: 'T <a@t.test>' });
 const DAY = 86_400_000;
-
-function open(...sql: string[]) {
-	const db = new DatabaseSync(':memory:');
-	for (const s of sql) db.exec(s);
-	const d1: D1Like = {
-		prepare: (query) => ({
-			bind: (...args) => ({
-				first: async () => db.prepare(query).get(...args) ?? null,
-				run: async () => db.prepare(query).run(...args)
-			})
-		})
-	};
-	return { db, store: createD1Store(d1) };
-}
 
 const bearer = (token: string) => req(undefined, { headers: { Authorization: `Bearer ${token}` } });
 const columns = (db: any) => db.prepare('PRAGMA table_info(users)').all().map((c: any) => c.name);

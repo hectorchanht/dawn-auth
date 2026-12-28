@@ -36,8 +36,11 @@ CREATE TABLE IF NOT EXISTS sessions (
 	-- token_hash = hex(SHA-256('session:' + token)); raw token never touches D1.
 	token_hash TEXT PRIMARY KEY,
 	user_id TEXT NOT NULL REFERENCES users(id),
-	-- epoch ms; 30 days after issue (see config.sessionTtlMs).
-	expires_at INTEGER NOT NULL
+	-- epoch ms; 30 days after issue or last extension (see config.sessionTtlMs).
+	expires_at INTEGER NOT NULL,
+	-- epoch ms of the sign-in; config.sessionMaxAgeMs counts from it. NULL = issued before 0.5.0.
+	-- An older database gets this column from migrations/0002_sessions_created_at.sql.
+	created_at INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);

@@ -61,8 +61,15 @@ export interface AuthConfig {
 	brandColor?: string;
 	/** Magic-link/code lifetime in ms. Default 15 min (matches the email copy). */
 	magicLinkTtlMs?: number;
-	/** Session lifetime in ms. Default 30 days. */
+	/** Idle session lifetime in ms: a session dies this long after its last extension.
+	 *  Default 30 days. Any signed-in request in the second half extends it. */
 	sessionTtlMs?: number;
+	/**
+	 * Absolute session lifetime in ms, counted from sign-in: no amount of use extends a
+	 * session past it. Default 180 days (or sessionTtlMs when that is longer). Set it equal
+	 * to sessionTtlMs to turn the sliding off. Must be >= sessionTtlMs.
+	 */
+	sessionMaxAgeMs?: number;
 	/**
 	 * Sign-in code length in digits. Default 6. Validated 4–9 at boot (the
 	 * rejection-sampling math in randomCode needs the range inside uint32).
@@ -76,6 +83,8 @@ export interface AuthConfig {
 	/**
 	 * Session cookie attributes beyond the name: sameSite / secure / path /
 	 * domain / httpOnly. Defaults: HttpOnly, Secure, SameSite=Lax, Path=/.
+	 * `domain` defaults to '.dawnstudio.app' for an app on that domain (see
+	 * DAWN_SSO_DOMAIN), otherwise host-only. `domain: ''` forces host-only.
 	 */
 	cookie?: SessionCookieAttrs;
 	/**
@@ -133,6 +142,15 @@ export interface AuthConfig {
 	googleCertsUrl?: string;
 }
 
+/** The domain whose subdomains share one cookie scope by default. */
+export const DAWN_SSO_DOMAIN = 'dawnstudio.app';
+
+/** '.dawnstudio.app' for that host and its subdomains, else undefined (host-only). */
+function defaultCookieDomain(domain: string): string | undefined {
+	const host = domain.toLowerCase();
+	return host === DAWN_SSO_DOMAIN || host.endsWith(`.${DAWN_SSO_DOMAIN}`) ? `.${DAWN_SSO_DOMAIN}` : undefined;
+}
+
 const TEN_MIN = 10 * 60 * 1000;
 
 const deepFreeze = <T>(o: T): T => {
@@ -157,6 +175,8 @@ export const DEFAULT_AUTH_CONFIG = deepFreeze({
 	magicLinkTtlMs: 15 * 60 * 1000,
 	/** 30 days. */
 	sessionTtlMs: 30 * 24 * 3600 * 1000,
+	/** 180 days. */
+	sessionMaxAgeMs: 180 * 24 * 3600 * 1000,
 	codeLength: 6,
 	maxCodeAttempts: 5,
 	/** 1 hour. */
@@ -198,6 +218,7 @@ export interface ResolvedAuthConfig {
 	brandColor: string;
 	magicLinkTtlMs: number;
 	sessionTtlMs: number;
+	sessionMaxAgeMs: number;
 	codeLength: number;
 	maxCodeAttempts: number;
 	emailCopy?: EmailCopy;
@@ -243,6 +264,13 @@ export function defineAuth(cfg: AuthConfig): ResolvedAuthConfig {
 			`[@dawn-studio/auth] config.cookie.sameSite must be 'Lax' | 'Strict' | 'None' (got ${sameSite})`
 		);
 	}
+	const sessionTtlMs = cfg.sessionTtlMs ?? DEFAULT_AUTH_CONFIG.sessionTtlMs;
+	const sessionMaxAgeMs = cfg.sessionMaxAgeMs ?? Math.max(DEFAULT_AUTH_CONFIG.sessionMaxAgeMs, sessionTtlMs);
+	if (!(sessionMaxAgeMs >= sessionTtlMs)) {
+		throw new Error(
+			`[@dawn-studio/auth] config.sessionMaxAgeMs must be >= sessionTtlMs (got ${sessionMaxAgeMs} < ${sessionTtlMs})`
+		);
+	}
 	const googleMaxTokenLength = cfg.googleMaxTokenLength ?? DEFAULT_AUTH_CONFIG.googleMaxTokenLength;
 	if (!Number.isInteger(googleMaxTokenLength) || googleMaxTokenLength < 1) {
 		throw new Error(
@@ -260,7 +288,7 @@ export function defineAuth(cfg: AuthConfig): ResolvedAuthConfig {
 			sameSite,
 			secure: cfg.cookie?.secure ?? DEFAULT_AUTH_CONFIG.cookie.secure,
 			path: cfg.cookie?.path ?? DEFAULT_AUTH_CONFIG.cookie.path,
-			domain: cfg.cookie?.domain,
+			domain: cfg.cookie?.domain ?? defaultCookieDomain(cfg.domain),
 			httpOnly: cfg.cookie?.httpOnly ?? DEFAULT_AUTH_CONFIG.cookie.httpOnly
 		},
 		codeLength,
@@ -273,7 +301,8 @@ export function defineAuth(cfg: AuthConfig): ResolvedAuthConfig {
 		magicPagePath: cfg.magicPagePath ?? DEFAULT_AUTH_CONFIG.magicPagePath,
 		brandColor: cfg.brandColor ?? DEFAULT_AUTH_CONFIG.brandColor,
 		magicLinkTtlMs: cfg.magicLinkTtlMs ?? DEFAULT_AUTH_CONFIG.magicLinkTtlMs,
-		sessionTtlMs: cfg.sessionTtlMs ?? DEFAULT_AUTH_CONFIG.sessionTtlMs,
+		sessionTtlMs,
+		sessionMaxAgeMs,
 		magicLinkLimits: cfg.magicLinkLimits ?? limits(DEFAULT_AUTH_CONFIG.magicLinkLimits),
 		verifyCodeLimits: cfg.verifyCodeLimits ?? limits(DEFAULT_AUTH_CONFIG.verifyCodeLimits),
 		googleLimits: cfg.googleLimits ?? limits(DEFAULT_AUTH_CONFIG.googleLimits),

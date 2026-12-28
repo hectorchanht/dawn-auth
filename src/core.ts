@@ -107,6 +107,26 @@ export function getSessionTokenFromCookie(request: Request, cookieName: string):
 	}
 }
 
+/** How many same-name cookies one request may make us look up. */
+const MAX_COOKIE_TOKENS = 4;
+
+/**
+ * Every well-formed session token in the Cookie header, in order. A browser sends two
+ * cookies of one name when an old host-only cookie sits beside a newer Domain cookie, and
+ * the old one comes first: reading only the first would sign that person out.
+ */
+export function getSessionCookieTokens(request: Request, cookieName: string): string[] {
+	const out = new Set<string>();
+	for (const part of (request.headers.get('cookie') || '').split(';')) {
+		const eq = part.indexOf('=');
+		if (eq < 0 || part.slice(0, eq).trim() !== cookieName) continue;
+		const value = part.slice(eq + 1).trim(); // a token is plain hex, never %-escaped
+		if (TOKEN_RE.test(value)) out.add(value);
+		if (out.size === MAX_COOKIE_TOKENS) break;
+	}
+	return [...out];
+}
+
 /** Raw session token from `Authorization: Bearer <token>`, or null (native seam). */
 export function getBearerToken(request: Request): string | null {
 	const h = request.headers.get('authorization') || '';
@@ -145,7 +165,7 @@ export interface SessionCookieAttrs {
 	secure?: boolean;
 	/** Default '/'. */
 	path?: string;
-	/** Optional, e.g. '.app.lol' for subdomain SSO. */
+	/** e.g. '.app.lol' to share the cookie across subdomains; '' = host-only. */
 	domain?: string;
 	/** Default true. */
 	httpOnly?: boolean;

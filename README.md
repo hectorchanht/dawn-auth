@@ -8,7 +8,7 @@ Dawn Studio 的 **app-auth 標準**，抽取自 OpenMusic（參考實作，自 2
 - **6 位數字登入碼**：在同一封電郵內，於 app 中輸入（native 路徑：不需瀏覽器，不需 deep link）
 - **Google 登入**：不用 Firebase，不需新基建：Google 只以 ID token 證明身份（RS256，對照 Google JWKS）；之後由 app 自己的 session 基建接手
 
-連結與登入碼是**同一次登入意圖的兩個憑證**：任何一個都可完成登入，並令兩者同時失效；兩者均只能使用一次，15 分鐘有效；登入碼輸錯 5 次即作廢。同一電郵的 Google + magic link + 登入碼會對應到**同一個 user row**（按電郵 upsert）。Session 有效 30 日，以 `SHA-256('session:'+token)` 儲存於 D1；web 以 httpOnly cookie 傳送，native 則以 `Authorization: Bearer` 傳送。
+連結與登入碼是**同一次登入意圖的兩個憑證**：任何一個都可完成登入，並令兩者同時失效；兩者均只能使用一次，15 分鐘有效；登入碼輸錯 5 次即作廢。同一電郵的 Google + magic link + 登入碼會對應到**同一個 user row**（按電郵 upsert）。Session 會自動延長：由上次延長起計 30 日，由登入起計最多 180 日。以 `SHA-256('session:'+token)` 儲存於 D1；web 以 httpOnly cookie 傳送，native 則以 `Authorization: Bearer` 傳送。
 
 Edge-safe（只用 Web Crypto），**零 runtime dependency**，不限 framework。
 
@@ -62,6 +62,20 @@ soft delete 後的 row 仍存有電郵。遇上資料刪除要求（GDPR Art. 17
 
 自行實作 `AuthStore` 的 app，須在 `findUserByEmail`、`createUser` 及 `findSessionUser` 套用相同規則。
 
+### 升級 0.5.0 之前的資料庫
+
+由 0.5.0 起，`sessions` 有 `created_at` 欄位，180 日上限由此起計。須套用一次：
+
+```bash
+wrangler d1 execute accounts --remote --file=node_modules/@dawn-studio/auth/migrations/0002_sessions_created_at.sql
+```
+
+package 與 migration 先後皆可：未有該欄位時，session 維持固定 30 日。自行實作 `AuthStore` 的 app，加入 `findSession` 及 `extendSession` 即可自動延長。
+
+### Subdomain 登入
+
+`domain` 位於 `dawnstudio.app` 的 app，cookie 會設於 `.dawnstudio.app`，所有 subdomain 均會收到。但要兩個 app 只登入一次，還須使用相同 `cookieName` **及**同一個帳戶資料庫，因為 session 是簽發它的資料庫內的一行。資料庫不同的 app 切勿共用 `cookieName`，否則每次登入都會覆蓋另一個 app 的 session。其他 host（`workers.dev` preview、localhost）的瀏覽器會拒收此 cookie，該處請用 `cookie: { domain: '' }`。
+
 ## 伺服器 route
 
 Service 層負責語意；你的 route 負責 HTTP 形式（guard、CORS、body parsing）。SvelteKit 例子：
@@ -96,11 +110,13 @@ export const POST = async ({ request }) => {
 // signInWithGoogle(store, auth, { idToken, ip }).
 
 // GET /api/auth/session
-import { getSessionUser } from '@dawn-studio/auth';
+import { getSession } from '@dawn-studio/auth';
 export const GET = async ({ request }) => {
-  const user = await getSessionUser(store, auth, request); // cookie OR bearer
-  return Response.json({ user }); // always 200; null = signed out
+  const s = await getSession(store, auth, request); // cookie OR bearer
+  // Always 200; null = signed out. The renewed cookie keeps an active browser signed in.
+  return Response.json({ user: s?.user ?? null }, { headers: s?.setCookie ? { 'Set-Cookie': s.setCookie } : {} });
 };
+// Every other route that only needs the user: getSessionUser(store, auth, request).
 
 // POST /api/auth/logout
 import { destroySession } from '@dawn-studio/auth';
@@ -181,7 +197,7 @@ defineAuth({
     sameSite: 'Strict',   // default 'Lax'
     secure: true,          // default true
     path: '/',             // default '/'
-    domain: '.clipbin.lol',// optional — subdomain SSO
+    domain: '.clipbin.lol',// default: '.dawnstudio.app' on that domain, else host-only
     httpOnly: true,        // default true
   },
 
@@ -217,12 +233,13 @@ defineAuth({
 | `resendApiKey` | `string` | — | 以預設 mailer 使用 `requestMagicLink` 時需要 |
 | `googleClientId` | `string` | — | 每個 Google ID token 必須帶有的 `aud`；`signInWithGoogle` 需要 |
 | `cookieName` | `string` | `'<slug>_session'` | 由 `appName` 衍生 |
-| `cookie` | `{ sameSite, secure, path, domain, httpOnly }` | `{ sameSite: 'Lax', secure: true, path: '/', httpOnly: true }` | 不設 `domain` = host-only；要做 subdomain SSO 才設定 |
+| `cookie` | `{ sameSite, secure, path, domain, httpOnly }` | `{ sameSite: 'Lax', secure: true, path: '/', httpOnly: true }` | app 位於 `dawnstudio.app` 時，`domain` 預設為 `.dawnstudio.app`，否則為 host-only；`''` 強制 host-only。見「Subdomain 登入」 |
 | `nativeSchemes` | `string[]` | `[]` | 完全相符的 deep-link allowlist；留空 = 只限 web，並拒絕 scheme 欄位 |
 | `magicPagePath` | `string` | `'/auth/magic'` | 電郵連結的目的頁面 |
 | `brandColor` | hex `string` | `'#00c2b8'`（Dawn teal） | 電郵強調色；hex 無效時亦以此作 fallback |
 | `magicLinkTtlMs` | `number` | `900000`（15 分鐘） | 連結 + 登入碼的有效期；電郵的 `{ttl}` 隨之改變 |
-| `sessionTtlMs` | `number` | `2592000000`（30 日） | session row + cookie 的有效期 |
+| `sessionTtlMs` | `number` | `2592000000`（30 日） | session row + cookie 的閒置有效期；在後半段使用即延長 |
+| `sessionMaxAgeMs` | `number` ≥ `sessionTtlMs` | `15552000000`（180 日） | 由登入起計的絕對上限；設為與 `sessionTtlMs` 相同即關閉自動延長 |
 | `codeLength` | `number` 4–9 | `6` | 啟動時驗證（rejection sampling 保持在 uint32 之內） |
 | `maxCodeAttempts` | `number` ≥ 1 | `5` | 登入碼作廢前可輸錯的次數；電郵的 `{attempts}` 隨之改變 |
 | `googleCertsTtlMs` | `number` | `3600000`（1 小時） | 已取得的 Google JWKS 可信任多久 |

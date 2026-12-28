@@ -23,6 +23,16 @@ export interface SessionInsert {
 	token_hash: string;
 	user_id: string;
 	expires_at: number;
+	/** Sign-in time, epoch ms: the absolute cap counts from it. */
+	created_at: number;
+}
+
+/** A live session with what the sliding refresh needs. */
+export interface SessionRecord {
+	user: AccountUser;
+	expires_at: number;
+	/** Null for a session issued before the column existed. */
+	created_at: number | null;
 }
 
 export interface RateRow {
@@ -53,6 +63,15 @@ export interface AuthStore {
 	 *  is soft-deleted). */
 	findSessionUser(tokenHash: string, now: number): Promise<AccountUser | null>;
 	deleteSession(tokenHash: string): Promise<void>;
+	/**
+	 * Sliding refresh, both or neither. A store without them, or a `findSession` that
+	 * returns 'unsupported' (the database has no created_at yet), keeps fixed sessions.
+	 * `findSession` returns null in the same cases as `findSessionUser`.
+	 */
+	findSession?(tokenHash: string, now: number): Promise<SessionRecord | null | 'unsupported'>;
+	/** Only ever move `expires_at` forward, and never insert: a session deleted by a
+	 *  concurrent sign-out must stay deleted. */
+	extendSession?(tokenHash: string, expiresAt: number, createdAt: number): Promise<void>;
 	// -- fixed-window rate limits ----------------------------------------------
 	getRate(key: string): Promise<RateRow | null>;
 	resetRate(key: string, now: number): Promise<void>;
@@ -111,11 +130,18 @@ function rowToMagicToken(r: Record<string, unknown>): MagicTokenRow {
  * migrations/0001_users_deleted_at.sql: nobody can be soft-deleted without the column,
  * so `legacy` gives the same answer. Every other error is rethrown.
  */
-async function withDeletedAt<T>(query: () => Promise<T>, legacy: () => Promise<T>): Promise<T> {
+const withDeletedAt = <T>(query: () => Promise<T>, legacy: () => Promise<T>): Promise<T> =>
+	withColumn(/no such column:\s*(\w+\.)?deleted_at/i, query, legacy);
+
+/** The same for `sessions.created_at` (migrations/0002_sessions_created_at.sql). */
+const withCreatedAt = <T>(query: () => Promise<T>, legacy: () => Promise<T>): Promise<T> =>
+	withColumn(/no such column:\s*(\w+\.)?created_at|has no column named created_at/i, query, legacy);
+
+async function withColumn<T>(missing: RegExp, query: () => Promise<T>, legacy: () => Promise<T>): Promise<T> {
 	try {
 		return await query();
 	} catch (e) {
-		if (!/no such column:\s*(\w+\.)?deleted_at/i.test(String(e))) throw e;
+		if (!missing.test(String(e))) throw e;
 		return legacy();
 	}
 }
@@ -180,10 +206,18 @@ export function createD1Store(db: D1Like): AuthStore {
 			await db.prepare('DELETE FROM magic_tokens WHERE token_hash = ?').bind(tokenHash).run();
 		},
 		async insertSession(s) {
-			await db
-				.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)')
-				.bind(s.token_hash, s.user_id, s.expires_at)
-				.run();
+			await withCreatedAt<unknown>(
+				() =>
+					db
+						.prepare('INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)')
+						.bind(s.token_hash, s.user_id, s.expires_at, s.created_at)
+						.run(),
+				() =>
+					db
+						.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)')
+						.bind(s.token_hash, s.user_id, s.expires_at)
+						.run()
+			);
 		},
 		async findSessionUser(tokenHash, now) {
 			const find = (live: string) =>
@@ -197,6 +231,29 @@ export function createD1Store(db: D1Like): AuthStore {
 		},
 		async deleteSession(tokenHash) {
 			await db.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(tokenHash).run();
+		},
+		async findSession(tokenHash, now) {
+			type Row = { id: string; email: string; expires_at: number; created_at: number | null };
+			const find = (live: string) =>
+				db
+					.prepare(
+						`SELECT s.user_id AS id, u.email, s.expires_at, s.created_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?${live}`
+					)
+					.bind(tokenHash, now)
+					.first<Row>();
+			return withCreatedAt<SessionRecord | null | 'unsupported'>(
+				async () => {
+					const r = await withDeletedAt(() => find(' AND u.deleted_at IS NULL'), () => find(''));
+					return r && { user: { id: r.id, email: r.email }, expires_at: r.expires_at, created_at: r.created_at };
+				},
+				async () => 'unsupported'
+			);
+		},
+		async extendSession(tokenHash, expiresAt, createdAt) {
+			await db
+				.prepare('UPDATE sessions SET expires_at = ?, created_at = ? WHERE token_hash = ? AND expires_at < ?')
+				.bind(expiresAt, createdAt, tokenHash, expiresAt)
+				.run();
 		},
 		async getRate(key) {
 			return db
