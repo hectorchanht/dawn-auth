@@ -18,6 +18,12 @@ Edge-safe（只用 Web Crypto），**零 runtime dependency**，不限 framework
 npm i @dawn-studio/auth
 ```
 
+npm 上為 0.2.1。如需較新版本，以其 GitHub release 的 prebuilt 檔作 dependency：
+`"@dawn-studio/auth": "https://github.com/hectorchanht/dawn-auth/releases/download/v0.6.1/dawn-studio-auth-0.6.1.tgz"`。
+Pin `github:hectorchanht/dawn-auth#<sha>` 在 Cloudflare Pages 及 GitHub Actions 可用，
+但 Cloudflare Workers Builds 會失敗（OwnerLedgr，2026-12-28）。新增 release：
+`npm pack`，再 `gh release create v<version> <file>.tgz`。
+
 ## 設定 Setup
 
 ```ts

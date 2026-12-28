@@ -18,6 +18,12 @@ Edge-safe (Web Crypto only), **zero runtime dependencies**, framework-agnostic.
 npm i @dawn-studio/auth
 ```
 
+npm has 0.2.1. For a newer version, use the prebuilt file of its GitHub release as the
+dependency: `"@dawn-studio/auth": "https://github.com/hectorchanht/dawn-auth/releases/download/v0.6.1/dawn-studio-auth-0.6.1.tgz"`.
+Pinning `github:hectorchanht/dawn-auth#<sha>` works on Cloudflare Pages and GitHub Actions,
+but Cloudflare Workers Builds fails on it (OwnerLedgr, 2026-12-28). To add a release:
+`npm pack`, then `gh release create v<version> <file>.tgz`.
+
 ## Setup
 
 ```ts
