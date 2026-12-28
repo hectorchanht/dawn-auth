@@ -56,7 +56,7 @@ describe('ensureAuthSchema', () => {
 
 	it('runs once per database, and changes nothing on one that is up to date', async () => {
 		const { d1, ran } = app(file('schema.sql'));
-		await Promise.all([ensureAuthSchema(d1), ensureAuthSchema(d1)]);
+		await ensureAuthSchema(d1);
 		await ensureAuthSchema(d1);
 		expect(ran).toHaveLength(4);
 		expect(ran.join()).not.toMatch(/ALTER/);
@@ -70,12 +70,31 @@ describe('ensureAuthSchema', () => {
 		await ensureAuthSchema(d1);
 	});
 
-	it('does not fail when a column cannot be added: the store works without it', async () => {
-		const { d1, fail } = app(USERS, OLD_SESSIONS);
+	it('does not fail when a column cannot be added: the store works without it, and the next call adds it', async () => {
+		const { db, d1, fail } = app(USERS, OLD_SESSIONS);
 		fail.on = /ALTER/;
 		await ensureAuthSchema(d1);
+		expect(columns(db, 'sessions').map((c: any) => c.name)).not.toContain('created_at');
 		const { token } = await issueSessionForEmail(createD1Store(d1), 'a@t.test', cfg.sessionTtlMs);
 		const r = req(undefined, { headers: { Authorization: `Bearer ${token}` } });
 		expect(await getSessionUser(createD1Store(d1), cfg, r)).toMatchObject({ email: 'a@t.test' });
+		fail.on = undefined;
+		await ensureAuthSchema(d1);
+		expect(columns(db, 'sessions').map((c: any) => c.name)).toContain('created_at');
+	});
+
+	it('a request that never finishes does not hold up the next one', async () => {
+		const { d1 } = app(USERS);
+		let first = true;
+		const dropped: D1Like = {
+			prepare: (q) => {
+				if (!first) return d1.prepare(q);
+				first = false;
+				const never = () => new Promise<never>(() => {});
+				return { bind: () => ({ first: never, run: never }) };
+			}
+		};
+		void ensureAuthSchema(dropped);
+		await ensureAuthSchema(dropped);
 	});
 });
