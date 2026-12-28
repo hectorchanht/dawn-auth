@@ -72,9 +72,30 @@ wrangler d1 execute accounts --remote --file=node_modules/@dawn-studio/auth/migr
 
 Package first or migration first, both work: without the column, sessions keep their fixed 30 days. An app with its own `AuthStore` gets sliding sessions by adding `findSession` and `extendSession`.
 
+### Without a migration step
+
+An app that cannot apply SQL before its code deploys calls this before the store reads or writes a session (since 0.6.0):
+
+```ts
+await ensureAuthSchema(env.ACCOUNTS_DB); // once per isolate; only adds
+```
+
+It creates `sessions` when the app has no such table, and adds the two columns above. `users` must already exist. Use this or the migration files, not both: the files fail on a column that is already there.
+
 ### Subdomain sign-in
 
 An app whose `domain` is on `dawnstudio.app` sets its cookie for `.dawnstudio.app`. The cookie then reaches every subdomain, but one sign-in for two apps also needs the same `cookieName` **and** the same accounts database: a session is a row in the database that issued it. Do not share a `cookieName` between apps with separate databases, because each sign-in would overwrite the other app's session. A browser refuses this cookie on any other host (a `workers.dev` preview, localhost): use `cookie: { domain: '' }` there.
+
+### Decision: no shared accounts database (2026-12-28)
+
+Each app keeps its own accounts database. Reasons:
+
+- **It would reach few apps.** Only hosts on `dawnstudio.app` can share a cookie. `openmusic.lol`, `clipbin.lol`, `holdr.lol`, `ownerledgr.com` and `pennyvest.space` cannot, whatever the database.
+- **The apps on that domain mostly do not use the cookie.** OpenMovies and OpenQ sign in with a bearer token, so a shared database alone would still not sign anyone in elsewhere.
+- **It saves little.** An active user now signs in once per 180 days in each app, not once a month.
+- **It costs a lot.** User ids are different in every app and other tables point at them, so each app needs an id migration. Afterwards one leak, outage or bad migration reaches every app, and all emails sit in one place.
+
+If one sign-in is wanted later, build one sign-in page (for example `accounts.dawnstudio.app`) that proves the email and sends the browser back with a single-use code, as OpenID Connect does. Each app exchanges the code for its own session and matches the user by email. That works on every domain and needs no shared database. Reopen this when people really use several Dawn apps, or when two apps need the same person's data.
 
 ## Server routes
 
@@ -172,6 +193,7 @@ await authClient.logout();
 | `google` | `verifyGoogleIdToken` — RS256 vs Google JWKS (kid-matched), aud/iss/exp/email_verified; never throws |
 | `email` | the **Dawn Email Standard**: `renderDawnEmail` (generic header/content/footer layout, bulletproof CTA, copyable code card, schema.org JSON-LD, light + dark, preheader), `buildSignInEmail` on top of it (en + zh-Hant), `checkDawnEmailStandard` — the render gate, and `checkSignInPair` — magic link + code in the same email |
 | `store` | `AuthStore` interface + `createD1Store()` (the house backend); `rateLimit` fixed-window helper |
+| `schema` | `ensureAuthSchema()` — creates `sessions` and adds missing columns from inside the app |
 | `service` | the three flows + `getSessionUser` / `destroySession` — never-throw, typed results |
 | `client` | `DawnAuthClient` — browser session client, web + native bearer seam |
 | `messages` | default English UI copy for the result unions |

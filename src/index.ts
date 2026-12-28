@@ -82,6 +82,7 @@ export type {
 } from './email.js';
 
 export { createD1Store, rateLimit } from './store.js';
+export { ensureAuthSchema } from './schema.js';
 export type { AuthStore, MagicTokenRow, SessionInsert, SessionRecord, RateRow, D1Like } from './store.js';
 
 export {

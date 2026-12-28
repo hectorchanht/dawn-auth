@@ -72,9 +72,30 @@ wrangler d1 execute accounts --remote --file=node_modules/@dawn-studio/auth/migr
 
 package 與 migration 先後皆可：未有該欄位時，session 維持固定 30 日。自行實作 `AuthStore` 的 app，加入 `findSession` 及 `extendSession` 即可自動延長。
 
+### 無法先行 migration 的 app
+
+若 app 無法在 code deploy 之前套用 SQL，可於 store 讀寫 session 之前呼叫（由 0.6.0 起）：
+
+```ts
+await ensureAuthSchema(env.ACCOUNTS_DB); // 每個 isolate 一次；只增不減
+```
+
+若未有 `sessions` table 則建立，並補上述兩個欄位。`users` 須已存在。此法與 migration 檔案只選其一：欄位已存在時，migration 檔案會失敗。
+
 ### Subdomain 登入
 
 `domain` 位於 `dawnstudio.app` 的 app，cookie 會設於 `.dawnstudio.app`，所有 subdomain 均會收到。但要兩個 app 只登入一次，還須使用相同 `cookieName` **及**同一個帳戶資料庫，因為 session 是簽發它的資料庫內的一行。資料庫不同的 app 切勿共用 `cookieName`，否則每次登入都會覆蓋另一個 app 的 session。其他 host（`workers.dev` preview、localhost）的瀏覽器會拒收此 cookie，該處請用 `cookie: { domain: '' }`。
+
+### 決定：不設共用帳戶資料庫（2026-12-28）
+
+每個 app 保留自己的帳戶資料庫。理由：
+
+- **受惠 app 少。** 只有 `dawnstudio.app` 之下的 host 可共用 cookie；`openmusic.lol`、`clipbin.lol`、`holdr.lol`、`ownerledgr.com`、`pennyvest.space` 無論用哪個資料庫均不可。
+- **該 domain 上的 app 大多不用 cookie。** OpenMovies 與 OpenQ 以 bearer token 登入，單靠共用資料庫，仍不能在另一 app 自動登入。
+- **節省有限。** 活躍用戶現時每個 app 每 180 日才登入一次，而非每月一次。
+- **代價大。** 各 app 的 user id 不同，且有其他 table 引用，故每個 app 均須做 id migration。其後一次外洩、故障或錯誤 migration 會波及全部 app，所有 email 亦集中一處。
+
+日後若要一次登入，應建立單一登入頁（例如 `accounts.dawnstudio.app`）：驗證 email 後，帶一次性 code 將瀏覽器送回 app，做法與 OpenID Connect 相同。各 app 以 code 換取自己的 session，並以 email 對應用戶。此法適用於任何 domain，亦無須共用資料庫。待用戶確實同時使用多個 Dawn app，或兩個 app 需要同一人的資料時，再重新考慮。
 
 ## 伺服器 route
 
@@ -172,6 +193,7 @@ await authClient.logout();
 | `google` | `verifyGoogleIdToken`：RS256 對照 Google JWKS（按 kid 配對），檢查 aud/iss/exp/email_verified；從不 throw |
 | `email` | **Dawn 電郵標準**：`renderDawnEmail`（通用 header/content/footer 版面、bulletproof CTA、可複製的登入碼卡片、schema.org JSON-LD、淺色 + 深色、preheader）、建基於其上的 `buildSignInEmail`（en + zh-Hant）、render gate `checkDawnEmailStandard`，以及 `checkSignInPair`：magic link + 登入碼須在同一封電郵內 |
 | `store` | `AuthStore` interface + `createD1Store()`（Dawn 的標準 backend）；`rateLimit` fixed-window helper |
+| `schema` | `ensureAuthSchema()` — 由 app 自行建立 `sessions` 及補齊欄位 |
 | `service` | 三個登入流程 + `getSessionUser` / `destroySession`：從不 throw，結果均有 type |
 | `client` | `DawnAuthClient`：瀏覽器 session client，web + native bearer 接口 |
 | `messages` | 各結果 union 的預設英文 UI 文案 |
