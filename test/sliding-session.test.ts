@@ -12,6 +12,9 @@ const MIGRATION = file('migrations/0002_sessions_created_at.sql');
 const OLD_SESSIONS =
 	'CREATE TABLE sessions (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), expires_at INTEGER NOT NULL);';
 
+const TEXT_CREATED_AT =
+	"CREATE TABLE sessions (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires_at INTEGER NOT NULL, created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')));";
+
 const DAY = 86_400_000;
 const T0 = Date.UTC(2027, 0, 1);
 const cfg = defineAuth({ appName: 'T', domain: 't.test', from: 'T <a@t.test>' });
@@ -156,6 +159,37 @@ describe('databases and stores from before 0.5.0', () => {
 		expect(await getSessionUser(store, cfg, bearer(token))).not.toBeNull();
 		expect(expiryDay(db)).toBe(50);
 		expect(db.prepare('SELECT created_at AS c FROM sessions').get().c).toBe(T0);
+	});
+
+	// OpenMusic's column, older than this library: a number bound to it comes back as '1798759222651.0'.
+	it('a TEXT created_at column: a new session works, slides and keeps the cap', async () => {
+		const { db, store } = open(TEXT_CREATED_AT, SCHEMA);
+		const { token } = await signIn(store);
+		expect(typeof db.prepare('SELECT created_at AS c FROM sessions').get().c).toBe('string');
+		expect(await getSessionUser(store, cfg, bearer(token)), 'right after sign-in').toMatchObject({ email: 'a@t.test' });
+		for (let d = 20; d < 180; d += 20) {
+			day(d);
+			expect(await getSessionUser(store, cfg, bearer(token)), `day ${d}`).not.toBeNull();
+		}
+		day(180);
+		expect(await getSessionUser(store, cfg, bearer(token))).toBeNull();
+	});
+
+	it('a TEXT created_at column: ISO dates from before the library count for the cap and the cookie', async () => {
+		const { db, store } = open(TEXT_CREATED_AT, SCHEMA);
+		const { token } = await signIn(store);
+		db.prepare('UPDATE sessions SET created_at = ?').run(new Date(T0 - 155 * DAY).toISOString());
+		day(20);
+		expect((await getSession(store, cfg, cookies(token)))?.setCookie).toContain(`Max-Age=${5 * 86_400}`);
+		day(25);
+		expect(await getSessionUser(store, cfg, bearer(token))).toBeNull();
+	});
+
+	it('a created_at that is no date counts as unknown, not as expired', async () => {
+		const { db, store } = open(TEXT_CREATED_AT, SCHEMA);
+		const { token } = await signIn(store);
+		db.exec("UPDATE sessions SET created_at = 'x'");
+		expect((await getSession(store, cfg, cookies(token)))?.setCookie).toContain(`Max-Age=${30 * 86_400}`);
 	});
 
 	it('a store without the new methods keeps working', async () => {

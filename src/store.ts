@@ -137,6 +137,17 @@ const withDeletedAt = <T>(query: () => Promise<T>, legacy: () => Promise<T>): Pr
 const withCreatedAt = <T>(query: () => Promise<T>, legacy: () => Promise<T>): Promise<T> =>
 	withColumn(/no such column:\s*(\w+\.)?created_at|has no column named created_at/i, query, legacy);
 
+/**
+ * `sessions.created_at` as epoch ms. OpenMusic's column is older than this library and is TEXT: it holds ISO dates,
+ * and D1 stores a number there as '1798759222651.0'. Unread, that text plus the cap is a string join, and every new
+ * session counts as expired. Anything that is no date is "unknown" (null).
+ */
+function epochMs(v: unknown): number | null {
+	if (v === null || v === undefined) return null;
+	const n = Number(v), ms = Number.isNaN(n) ? Date.parse(String(v)) : n;
+	return Number.isFinite(ms) ? ms : null;
+}
+
 async function withColumn<T>(missing: RegExp, query: () => Promise<T>, legacy: () => Promise<T>): Promise<T> {
 	try {
 		return await query();
@@ -233,7 +244,7 @@ export function createD1Store(db: D1Like): AuthStore {
 			await db.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(tokenHash).run();
 		},
 		async findSession(tokenHash, now) {
-			type Row = { id: string; email: string; expires_at: number; created_at: number | null };
+			type Row = { id: string; email: string; expires_at: number; created_at: unknown };
 			const find = (live: string) =>
 				db
 					.prepare(
@@ -244,7 +255,7 @@ export function createD1Store(db: D1Like): AuthStore {
 			return withCreatedAt<SessionRecord | null | 'unsupported'>(
 				async () => {
 					const r = await withDeletedAt(() => find(' AND u.deleted_at IS NULL'), () => find(''));
-					return r && { user: { id: r.id, email: r.email }, expires_at: r.expires_at, created_at: r.created_at };
+					return r && { user: { id: r.id, email: r.email }, expires_at: r.expires_at, created_at: epochMs(r.created_at) };
 				},
 				async () => 'unsupported'
 			);
